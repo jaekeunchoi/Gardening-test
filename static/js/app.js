@@ -53,8 +53,7 @@ function isReadOnly() {
 }
 
 function getHeaders(extra = {}) {
-  const h = { "X-Client-Id": clientId, ...extra   supportsWebsocket: true,
-};
+  const h = { "X-Client-Id": clientId, ...extra };
   if (inviteToken) h["X-Invite-Token"] = inviteToken;
   return h;
 }
@@ -159,7 +158,6 @@ const api = {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     }),
-  supportsWebsocket: true,
 };
 
 const styleBar = initStyleBar({
