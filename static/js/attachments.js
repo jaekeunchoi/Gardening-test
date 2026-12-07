@@ -163,7 +163,21 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
     }
   }
 
+  function clampViewerToViewport() {
+    const maxW = Math.max(300, window.innerWidth - 16);
+    const maxH = Math.max(240, window.innerHeight - 64);
+    const curW = Math.min(maxW, parseInt(viewer.style.width, 10) || 680);
+    const curH = Math.min(maxH, parseInt(viewer.style.height, 10) || 520);
+    viewer.style.width = `${curW}px`;
+    viewer.style.height = `${curH}px`;
+    const left = Math.max(8, Math.min(window.innerWidth - curW - 8, parseInt(viewer.style.left, 10) || 16));
+    const top = Math.max(52, Math.min(window.innerHeight - curH - 8, parseInt(viewer.style.top, 10) || 60));
+    viewer.style.left = `${left}px`;
+    viewer.style.top = `${top}px`;
+  }
+
   function openImageViewer(title, url, downloadUrl = url) {
+    clampViewerToViewport();
     viewerTitle.textContent = title;
     viewerDownload.href = downloadUrl;
     viewerDownload.setAttribute("download", title);
@@ -178,6 +192,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
   }
 
   function openIframeViewer(title, url, downloadUrl = url) {
+    clampViewerToViewport();
     viewerTitle.textContent = title;
     viewerDownload.href = downloadUrl;
     viewerDownload.setAttribute("download", title);
@@ -206,52 +221,70 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
   });
 
   viewer.addEventListener("mousedown", (e) => e.stopPropagation());
+  viewer.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
 
-  // 뷰어 창 드래그 이동
-  viewerHeader.addEventListener("mousedown", (e) => {
+  function getClientXY(ev) {
+    const pt = ev.touches?.[0] || ev.changedTouches?.[0] || ev;
+    return { x: pt.clientX, y: pt.clientY };
+  }
+
+  // 뷰어 창 드래그 이동 (마우스 + 터치)
+  function startViewerDrag(e) {
     if (e.target.closest(".viewer-actions")) return;
     e.preventDefault();
-    const startX = e.clientX;
-    const startY = e.clientY;
+    const { x: startX, y: startY } = getClientXY(e);
     const startLeft = viewer.offsetLeft;
     const startTop = viewer.offsetTop;
 
     function onMove(ev) {
-      const nl = Math.max(0, Math.min(window.innerWidth - 120, startLeft + (ev.clientX - startX)));
-      const nt = Math.max(46, Math.min(window.innerHeight - 60, startTop + (ev.clientY - startY)));
+      const { x, y } = getClientXY(ev);
+      const nl = Math.max(0, Math.min(window.innerWidth - 120, startLeft + (x - startX)));
+      const nt = Math.max(46, Math.min(window.innerHeight - 60, startTop + (y - startY)));
       viewer.style.left = `${nl}px`;
       viewer.style.top = `${nt}px`;
     }
     function onUp() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onUp);
     }
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  });
+    window.addEventListener("touchmove", onMove, { passive: false });
+    window.addEventListener("touchend", onUp);
+  }
+  viewerHeader.addEventListener("mousedown", startViewerDrag);
+  viewerHeader.addEventListener("touchstart", startViewerDrag, { passive: false });
 
-  // 뷰어 창 크기 조절 (요구사항 #16)
-  viewerResizeHandle.addEventListener("mousedown", (e) => {
+  // 뷰어 창 크기 조절 (요구사항 #16, 마우스 + 터치)
+  function startViewerResize(e) {
     e.preventDefault();
     e.stopPropagation();
-    const startX = e.clientX;
-    const startY = e.clientY;
+    const { x: startX, y: startY } = getClientXY(e);
     const startW = viewer.offsetWidth;
     const startH = viewer.offsetHeight;
 
     function onMove(ev) {
-      const nw = Math.max(320, Math.min(window.innerWidth - viewer.offsetLeft - 10, startW + (ev.clientX - startX)));
-      const nh = Math.max(240, Math.min(window.innerHeight - viewer.offsetTop - 10, startH + (ev.clientY - startY)));
+      const { x, y } = getClientXY(ev);
+      const nw = Math.max(280, Math.min(window.innerWidth - viewer.offsetLeft - 8, startW + (x - startX)));
+      const nh = Math.max(220, Math.min(window.innerHeight - viewer.offsetTop - 8, startH + (y - startY)));
       viewer.style.width = `${nw}px`;
       viewer.style.height = `${nh}px`;
     }
     function onUp() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onUp);
     }
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
-  });
+    window.addEventListener("touchmove", onMove, { passive: false });
+    window.addEventListener("touchend", onUp);
+  }
+  viewerResizeHandle.addEventListener("mousedown", startViewerResize);
+  viewerResizeHandle.addEventListener("touchstart", startViewerResize, { passive: false });
 
   function requestAttach(nodeId) {
     if (isReadOnly()) {
@@ -321,17 +354,20 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
 
   function startInlineImageResize(nodeId, imgItem, imgEl, downEvent) {
     if (isReadOnly()) return;
-    const startX = downEvent.clientX;
+    const { x: startX } = getClientXY(downEvent);
     const startW = imgEl.offsetWidth || imgItem.width || 240;
     let latestW = startW;
 
     function onMove(ev) {
-      latestW = Math.max(60, Math.min(900, Math.round(startW + (ev.clientX - startX))));
+      const { x } = getClientXY(ev);
+      latestW = Math.max(60, Math.min(900, Math.round(startW + (x - startX))));
       imgEl.style.width = `${latestW}px`;
     }
     async function onUp() {
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("touchmove", onMove);
+      window.removeEventListener("touchend", onUp);
       if (latestW !== startW) {
         try {
           await api.resizeInlineImage(nodeId, imgItem.id, latestW);
@@ -343,6 +379,8 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
     }
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
+    window.addEventListener("touchmove", onMove, { passive: false });
+    window.addEventListener("touchend", onUp);
   }
 
   return {

@@ -172,6 +172,15 @@ const styleBar = initStyleBar({
       showToast(err.message);
     }
   },
+  onRequestEdit: (nodeId) => {
+    if (isReadOnly()) {
+      showToast("읽기 전용(뷰어) 권한입니다.");
+      return;
+    }
+    state.selectedIds = new Set([nodeId]);
+    state.editingNodeId = nodeId;
+    render();
+  },
   onRequestAttach: (nodeId) => attMgr.requestAttach(nodeId),
   onRequestInlineImage: (nodeId) => attMgr.requestInlineImage(nodeId),
   isReadOnly,
@@ -297,7 +306,16 @@ function render() {
         }
       },
       onMountEditor: (editor, node, box) => interactions.mountEditor(editor, node, box),
-      onRequestAttach: (nodeId) => attMgr.requestAttach(nodeId),
+      onRequestEdit: (nodeId) => {
+    if (isReadOnly()) {
+      showToast("읽기 전용(뷰어) 권한입니다.");
+      return;
+    }
+    state.selectedIds = new Set([nodeId]);
+    state.editingNodeId = nodeId;
+    render();
+  },
+  onRequestAttach: (nodeId) => attMgr.requestAttach(nodeId),
       onRequestInlineImage: (nodeId) => attMgr.requestInlineImage(nodeId),
       onDropFiles: (nodeId, files) => attMgr.uploadFilesToNode(nodeId, Array.from(files)),
       onAttachmentHover: (node, anchorEl) => attMgr.showTooltip(node, anchorEl),
@@ -651,6 +669,11 @@ document.getElementById("btn-add-inline-img").addEventListener("click", () => {
 });
 document.getElementById("btn-delete-node").addEventListener("click", deleteSelectedNodes);
 document.getElementById("btn-fit").addEventListener("click", () => {
+  if (state.layout) interactions.fitToScreen(state.layout.bounds);
+});
+document.getElementById("zoom-in-btn").addEventListener("click", () => interactions.zoomBy(1.2));
+document.getElementById("zoom-out-btn").addEventListener("click", () => interactions.zoomBy(0.84));
+document.getElementById("zoom-fit-btn").addEventListener("click", () => {
   if (state.layout) interactions.fitToScreen(state.layout.bounds);
 });
 

@@ -2,9 +2,9 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>텃밭관리 마인드맵 (ThinkWise 스타일)</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4" />
+  <link rel="stylesheet" href="/static/styles.css?v=5" />
 </head>
 <body>
   <!-- 상단 메인 툴바 -->
@@ -103,6 +103,7 @@
     </label>
 
     <div class="divider"></div>
+    <button id="st-edit-btn" class="btn-mini btn-mini-blue" title="선택한 글상자 글 수정">✏️ 글 수정</button>
     <button id="st-attach-btn" class="btn-mini btn-mini-blue" title="선택 노드에 파일 첨부">📎 파일 첨부</button>
     <button id="st-inline-img-btn" class="btn-mini btn-mini-green" title="선택한 글상자 하단에 사진 바로 추가">🖼️ 하단 사진 추가</button>
   </div>
@@ -115,7 +116,20 @@
     </div>
     <!-- CAD 스타일 좌/우 드래그 선택 박스 (요구사항 #19) -->
     <div id="marquee-box" class="marquee-box hidden"></div>
+
+    <!-- 우측 하단 줌 컨트롤 (모바일/데스크톱 공용) -->
+    <div id="zoom-controls" class="zoom-controls">
+      <button id="zoom-out-btn" class="zoom-ctrl-btn" type="button" title="축소">−</button>
+      <button id="zoom-fit-btn" class="zoom-ctrl-btn zoom-ctrl-fit" type="button" title="전체보기">전체</button>
+      <button id="zoom-in-btn" class="zoom-ctrl-btn" type="button" title="확대">+</button>
+    </div>
   </main>
+
+  <!-- 모바일/터치용 텍스트 편집 액션 바 -->
+  <div id="editor-action-bar" class="editor-action-bar hidden">
+    <button id="btn-editor-newline" type="button" class="btn btn-sm">↵ 줄바꿈</button>
+    <button id="btn-editor-done" type="button" class="btn btn-sm btn-primary">✓ 입력 완료</button>
+  </div>
 
   <!-- 첨부파일 호버 툴팁 (요구사항 #7) -->
   <div id="att-tooltip" class="att-tooltip hidden"></div>
@@ -225,6 +239,6 @@
   <!-- 알림 토스트 -->
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/static/js/app.js?v=4"></script>
+  <script type="module" src="/static/js/app.js?v=5"></script>
 </body>
 </html>

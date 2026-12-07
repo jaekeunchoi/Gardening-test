@@ -8,7 +8,7 @@ function toHexColor(val, fallback) {
   return fallback;
 }
 
-export function initStyleBar({ getSelectedNodes, onApplyStyle, onRequestAttach, onRequestInlineImage, isReadOnly }) {
+export function initStyleBar({ getSelectedNodes, onApplyStyle, onRequestEdit, onRequestAttach, onRequestInlineImage, isReadOnly }) {
   const bar = document.getElementById("style-toolbar");
   const fontSizeEl = document.getElementById("st-font-size");
   const boldEl = document.getElementById("st-bold");
@@ -19,6 +19,7 @@ export function initStyleBar({ getSelectedNodes, onApplyStyle, onRequestAttach, 
   const borderStyleEl = document.getElementById("st-border-style");
   const borderWidthEl = document.getElementById("st-border-width");
   const shapeEl = document.getElementById("st-shape");
+  const editBtn = document.getElementById("st-edit-btn");
   const attachBtn = document.getElementById("st-attach-btn");
   const inlineImgBtn = document.getElementById("st-inline-img-btn");
 
@@ -127,6 +128,13 @@ export function initStyleBar({ getSelectedNodes, onApplyStyle, onRequestAttach, 
       }
     }
     onApplyStyle(patch);
+  });
+
+  editBtn.addEventListener("click", () => {
+    const selected = getSelectedNodes();
+    if (selected.length) {
+      onRequestEdit(selected[0].id);
+    }
   });
 
   attachBtn.addEventListener("click", () => {

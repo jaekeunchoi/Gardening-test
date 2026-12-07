@@ -29,12 +29,25 @@ export function initInteractions({
     const vh = viewportEl.clientHeight || window.innerHeight - 46;
     const bw = Math.max(200, bounds.maxX - bounds.minX);
     const bh = Math.max(150, bounds.maxY - bounds.minY);
-    const pad = 48;
+    const pad = vw < 640 ? 20 : 48;
     const sx = (vw - pad * 2) / bw;
     const sy = (vh - pad * 2) / bh;
     scale = Math.min(1.35, Math.max(0.2, Math.min(sx, sy)));
     panX = (vw - bw * scale) / 2 - bounds.minX * scale;
     panY = (vh - bh * scale) / 2 - bounds.minY * scale;
+    applyTransform();
+  }
+
+  function zoomBy(factor) {
+    const vw = viewportEl.clientWidth || window.innerWidth;
+    const vh = viewportEl.clientHeight || window.innerHeight - 46;
+    const cx = vw / 2;
+    const cy = vh / 2;
+    const nextScale = Math.min(2.6, Math.max(0.18, scale * factor));
+    const ratio = nextScale / scale;
+    panX = cx - (cx - panX) * ratio;
+    panY = cy - (cy - panY) * ratio;
+    scale = nextScale;
     applyTransform();
   }
 
@@ -184,9 +197,156 @@ export function initInteractions({
   // 빈 캔버스 좌클릭 더블클릭 -> 앱 화면 전체 보기 (#9)
   viewportEl.addEventListener("dblclick", (e) => {
     if (e.button !== 0) return;
-    if (e.target.closest(".node-wrap")) return;
+    if (e.target.closest(".node-wrap, .zoom-controls, .editor-action-bar")) return;
     actions.fitToScreen();
   });
+
+  // 스마트폰/터치 한 손가락 이동 + 두 손가락 핀치 줌 + 빈 바탕 더블탭
+  let touchPan = null;
+  let touchPinch = null;
+  let lastBlankTapAt = 0;
+
+  function getTouchDistAndCenter(t1, t2) {
+    const dx = t2.clientX - t1.clientX;
+    const dy = t2.clientY - t1.clientY;
+    return {
+      dist: Math.hypot(dx, dy) || 1,
+      cx: (t1.clientX + t2.clientX) / 2,
+      cy: (t1.clientY + t2.clientY) / 2,
+    };
+  }
+
+  viewportEl.addEventListener(
+    "touchstart",
+    (e) => {
+      if (e.target.closest(".zoom-controls, .editor-action-bar, .att-tooltip, .inline-img-resize")) {
+        return;
+      }
+      if (e.target.classList?.contains("node-editor")) {
+        return;
+      }
+
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        touchPan = null;
+        const { dist, cx, cy } = getTouchDistAndCenter(e.touches[0], e.touches[1]);
+        const rect = viewportEl.getBoundingClientRect();
+        touchPinch = {
+          startDist: dist,
+          startScale: scale,
+          lastCx: cx - rect.left,
+          lastCy: cy - rect.top,
+        };
+        return;
+      }
+
+      if (e.touches.length === 1) {
+        touchPinch = null;
+        const t = e.touches[0];
+        touchPan = {
+          startX: t.clientX,
+          startY: t.clientY,
+          origPanX: panX,
+          origPanY: panY,
+          moved: false,
+          onNode: Boolean(e.target.closest(".node-wrap")),
+        };
+      }
+    },
+    { passive: false }
+  );
+
+  viewportEl.addEventListener(
+    "touchmove",
+    (e) => {
+      if (e.touches.length === 2 && touchPinch) {
+        e.preventDefault();
+        const { dist, cx, cy } = getTouchDistAndCenter(e.touches[0], e.touches[1]);
+        const rect = viewportEl.getBoundingClientRect();
+        const curCx = cx - rect.left;
+        const curCy = cy - rect.top;
+
+        // 두 손가락 이동 반영
+        panX += curCx - touchPinch.lastCx;
+        panY += curCy - touchPinch.lastCy;
+
+        // 두 손가락 중심 기준 확대/축소
+        const nextScale = Math.min(2.6, Math.max(0.18, touchPinch.startScale * (dist / touchPinch.startDist)));
+        const ratio = nextScale / scale;
+        panX = curCx - (curCx - panX) * ratio;
+        panY = curCy - (curCy - panY) * ratio;
+        scale = nextScale;
+
+        touchPinch.lastCx = curCx;
+        touchPinch.lastCy = curCy;
+        applyTransform();
+        return;
+      }
+
+      if (e.touches.length === 1 && touchPan) {
+        const t = e.touches[0];
+        const dx = t.clientX - touchPan.startX;
+        const dy = t.clientY - touchPan.startY;
+        if (!touchPan.moved && Math.hypot(dx, dy) > 6) {
+          touchPan.moved = true;
+        }
+        if (touchPan.moved) {
+          e.preventDefault();
+          panX = touchPan.origPanX + dx;
+          panY = touchPan.origPanY + dy;
+          applyTransform();
+        }
+      }
+    },
+    { passive: false }
+  );
+
+  viewportEl.addEventListener("touchend", (e) => {
+    if (e.touches.length < 2) {
+      touchPinch = null;
+    }
+    if (e.touches.length === 0 && touchPan) {
+      const wasMoved = touchPan.moved;
+      const onNode = touchPan.onNode;
+      touchPan = null;
+
+      if (!wasMoved && !onNode) {
+        const now = Date.now();
+        if (now - lastBlankTapAt < 320) {
+          lastBlankTapAt = 0;
+          actions.fitToScreen();
+        } else {
+          lastBlankTapAt = now;
+        }
+      }
+    }
+  });
+
+  // 모바일 텍스트 편집 액션 바 연결
+  const editorActionBar = document.getElementById("editor-action-bar");
+  const btnEditorNewline = document.getElementById("btn-editor-newline");
+  const btnEditorDone = document.getElementById("btn-editor-done");
+  let activeEditorApi = null;
+
+  if (editorActionBar && btnEditorNewline && btnEditorDone) {
+    const keepEditorFocus = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    btnEditorNewline.addEventListener("mousedown", keepEditorFocus);
+    btnEditorNewline.addEventListener("touchstart", keepEditorFocus, { passive: false });
+    btnEditorNewline.addEventListener("click", (e) => {
+      e.stopPropagation();
+      activeEditorApi?.insertNewline();
+    });
+
+    btnEditorDone.addEventListener("mousedown", (e) => e.stopPropagation());
+    btnEditorDone.addEventListener("touchstart", (e) => e.stopPropagation(), { passive: true });
+    btnEditorDone.addEventListener("click", (e) => {
+      e.stopPropagation();
+      activeEditorApi?.finishEdit(false);
+    });
+  }
 
   // 에디터 마운트 (요구사항 #5, #14, #15, #20)
   function mountEditor(editor, node, box) {
@@ -226,6 +386,17 @@ export function initInteractions({
       }
     }
 
+    function insertNewline() {
+      const start = editor.selectionStart ?? editor.value.length;
+      const end = editor.selectionEnd ?? start;
+      editor.value = `${editor.value.slice(0, start)}\n${editor.value.slice(end)}`;
+      const nextPos = start + 1;
+      editor.setSelectionRange(nextPos, nextPos);
+      applyAutoWrapPreservingCursor();
+      syncSize();
+      editor.focus();
+    }
+
     editor.addEventListener("compositionstart", () => {
       isComposing = true;
     });
@@ -246,11 +417,16 @@ export function initInteractions({
     async function finishEdit(cancel = false) {
       if (committed) return;
       committed = true;
+      activeEditorApi = null;
+      if (editorActionBar) editorActionBar.classList.add("hidden");
       const finalText = cancel
         ? node.text
         : wrapTextByChars(editor.value, actions.getWrapChars());
       await actions.commitNodeEdit(node.id, finalText, cancel);
     }
+
+    activeEditorApi = { insertNewline, finishEdit };
+    if (editorActionBar) editorActionBar.classList.remove("hidden");
 
     editor.addEventListener("keydown", (e) => {
       e.stopPropagation();
@@ -260,13 +436,7 @@ export function initInteractions({
         e.preventDefault();
         if (e.ctrlKey || e.metaKey) {
           // Ctrl + Enter: 수동 줄바꿈 (#20)
-          const start = editor.selectionStart ?? editor.value.length;
-          const end = editor.selectionEnd ?? start;
-          editor.value = `${editor.value.slice(0, start)}\n${editor.value.slice(end)}`;
-          const nextPos = start + 1;
-          editor.setSelectionRange(nextPos, nextPos);
-          applyAutoWrapPreservingCursor();
-          syncSize();
+          insertNewline();
         } else {
           // Enter: 입력 완료 (#14, #20)
           finishEdit(false);
@@ -403,6 +573,7 @@ export function initInteractions({
   return {
     applyTransform,
     fitToScreen,
+    zoomBy,
     mountEditor,
   };
 }

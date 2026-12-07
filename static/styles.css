@@ -312,6 +312,7 @@ html, body {
   overflow: hidden;
   outline: none;
   cursor: default;
+  touch-action: none;
 }
 
 #viewport.panning {
@@ -891,4 +892,127 @@ html, body {
   visibility: hidden;
   white-space: pre;
   line-height: 1.35;
+}
+
+/* 우측 하단 줌 컨트롤 */
+.zoom-controls {
+  position: fixed;
+  right: 14px;
+  bottom: 16px;
+  z-index: 36;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  padding: 4px;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.12);
+}
+
+.zoom-ctrl-btn {
+  min-width: 32px;
+  height: 32px;
+  border: none;
+  background: transparent;
+  border-radius: 999px;
+  font-size: 16px;
+  font-weight: 700;
+  color: #334155;
+  cursor: pointer;
+  padding: 0 8px;
+}
+
+.zoom-ctrl-btn:hover {
+  background: #eff6ff;
+  color: var(--primary);
+}
+
+.zoom-ctrl-fit {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+/* 모바일 텍스트 편집 액션 바 */
+.editor-action-bar {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.98);
+  border: 1px solid #93c5fd;
+  border-radius: 999px;
+  padding: 6px 12px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.18);
+}
+
+/* 스마트폰 / 터치 화면 반응형 */
+@media (max-width: 768px), (pointer: coarse) {
+  .style-toolbar {
+    top: 50px;
+    left: 8px;
+    right: 8px;
+    transform: none;
+    max-width: none;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    padding: 6px 8px;
+    scrollbar-width: none;
+  }
+
+  .style-toolbar::-webkit-scrollbar {
+    display: none;
+  }
+
+  .st-group,
+  .btn-mini,
+  .btn-icon {
+    flex-shrink: 0;
+  }
+
+  .collapse-badge {
+    width: 22px;
+    height: 22px;
+    font-size: 11px;
+  }
+
+  .att-add-btn,
+  .inline-img-add-btn {
+    width: 28px;
+    height: 28px;
+    font-size: 13px;
+  }
+
+  .node-wrap.selected .att-add-btn,
+  .node-wrap.selected .inline-img-add-btn {
+    opacity: 1;
+  }
+
+  .viewer-window {
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100vh - 64px) !important;
+  }
+
+  .viewer-title {
+    max-width: 140px;
+  }
+
+  .modal-card {
+    max-width: calc(100vw - 16px);
+    max-height: 86vh;
+  }
+
+  .inline-row {
+    flex-wrap: wrap;
+  }
+
+  .viewer-resize-handle,
+  .inline-img-resize {
+    width: 20px;
+    height: 20px;
+  }
 }

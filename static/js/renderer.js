@@ -68,7 +68,7 @@ export function renderMindmap({
       box.appendChild(span);
     }
 
-    // 글상자 마우스 이벤트
+    // 글상자 마우스 & 모바일 더블탭 이벤트
     box.addEventListener("mousedown", (e) => {
       if (e.button !== 0) return;
       e.stopPropagation();
@@ -78,6 +78,33 @@ export function renderMindmap({
       if (e.button !== 0) return;
       e.stopPropagation();
       handlers.onNodeDoubleClick(nodeId, e);
+    });
+
+    let touchStartPt = null;
+    let lastNodeTapAt = 0;
+    box.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length === 1) {
+          touchStartPt = { x: e.touches[0].clientX, y: e.touches[0].clientY };
+        }
+      },
+      { passive: true }
+    );
+    box.addEventListener("touchend", (e) => {
+      if (!touchStartPt || e.changedTouches.length !== 1) return;
+      const t = e.changedTouches[0];
+      const moved = Math.hypot(t.clientX - touchStartPt.x, t.clientY - touchStartPt.y);
+      touchStartPt = null;
+      if (moved > 8) return;
+      const now = Date.now();
+      if (now - lastNodeTapAt < 340) {
+        lastNodeTapAt = 0;
+        e.preventDefault();
+        handlers.onNodeDoubleClick(nodeId, e);
+      } else {
+        lastNodeTapAt = now;
+      }
     });
 
     // 드래그 앤 드롭 파일 첨부
@@ -226,6 +253,15 @@ export function renderMindmap({
           e.preventDefault();
           handlers.onResizeInlineImageStart(nodeId, imgItem, imgEl, e);
         });
+        resizeHandle.addEventListener(
+          "touchstart",
+          (e) => {
+            e.stopPropagation();
+            e.preventDefault();
+            handlers.onResizeInlineImageStart(nodeId, imgItem, imgEl, e);
+          },
+          { passive: false }
+        );
 
         card.appendChild(imgEl);
         card.appendChild(delBtn);
