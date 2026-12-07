@@ -1,0 +1,17 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# 로컬 런타임 데이터 (DB 및 업로드 파일)
+data/
+
+# Vercel / 환경변수 / OS 임시 파일
+.vercel/
+.env
+.env.*
+Thumbs.db
+.DS_Store
+desktop.ini

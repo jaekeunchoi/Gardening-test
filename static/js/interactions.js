@@ -1,0 +1,408 @@
+/**
+ * 캔버스 패닝/줌, CAD 좌우 드래그 선택, 인라인 편집(40자 줄바꿈/IME 보호), 단축키
+ * (요구사항 #5, #8, #9, #10, #13, #14, #15, #19, #20)
+ */
+
+import { applyBoxStyle } from "./renderer.js";
+import { getPaddingForNode, measureTextMetrics, wrapTextByChars } from "./layout.js";
+
+export function initInteractions({
+  viewportEl,
+  worldEl,
+  marqueeEl,
+  measureEl,
+  zoomLabelEl,
+  getState,
+  actions,
+}) {
+  let panX = 40;
+  let panY = 50;
+  let scale = 1;
+
+  function applyTransform() {
+    worldEl.style.transform = `translate(${panX}px, ${panY}px) scale(${scale})`;
+    zoomLabelEl.textContent = `${Math.round(scale * 100)}%`;
+  }
+
+  function fitToScreen(bounds) {
+    const vw = viewportEl.clientWidth || window.innerWidth;
+    const vh = viewportEl.clientHeight || window.innerHeight - 46;
+    const bw = Math.max(200, bounds.maxX - bounds.minX);
+    const bh = Math.max(150, bounds.maxY - bounds.minY);
+    const pad = 48;
+    const sx = (vw - pad * 2) / bw;
+    const sy = (vh - pad * 2) / bh;
+    scale = Math.min(1.35, Math.max(0.2, Math.min(sx, sy)));
+    panX = (vw - bw * scale) / 2 - bounds.minX * scale;
+    panY = (vh - bh * scale) / 2 - bounds.minY * scale;
+    applyTransform();
+  }
+
+  // 마우스 휠 확대/축소
+  viewportEl.addEventListener(
+    "wheel",
+    (e) => {
+      e.preventDefault();
+      const rect = viewportEl.getBoundingClientRect();
+      const mx = e.clientX - rect.left;
+      const my = e.clientY - rect.top;
+      const factor = e.deltaY < 0 ? 1.1 : 0.9;
+      const nextScale = Math.min(2.6, Math.max(0.18, scale * factor));
+      const ratio = nextScale / scale;
+      panX = mx - (mx - panX) * ratio;
+      panY = my - (my - panY) * ratio;
+      scale = nextScale;
+      applyTransform();
+    },
+    { passive: false }
+  );
+
+  // 우클릭 기본 메뉴 차단 (요구사항 #10)
+  viewportEl.addEventListener("contextmenu", (e) => {
+    e.preventDefault();
+  });
+
+  // 우클릭 패닝 & 좌클릭 CAD 드래그 선택
+  let panState = null;
+  let marqueeState = null;
+
+  viewportEl.addEventListener("mousedown", (e) => {
+    // 모달/뷰어/에디터 클릭 제외
+    if (e.target.closest(".node-wrap")) return;
+
+    // 우클릭 드래그: 캔버스 패닝 (#10)
+    if (e.button === 2) {
+      e.preventDefault();
+      panState = {
+        startX: e.clientX,
+        startY: e.clientY,
+        origPanX: panX,
+        origPanY: panY,
+      };
+      viewportEl.classList.add("panning");
+      return;
+    }
+
+    // 빈 캔버스 좌클릭: 편집 중이면 먼저 커밋 후 마키 선택 시작
+    if (e.button === 0) {
+      if (document.activeElement && document.activeElement.classList.contains("node-editor")) {
+        document.activeElement.blur();
+      }
+      marqueeState = {
+        startX: e.clientX,
+        startY: e.clientY,
+        moved: false,
+      };
+    }
+  });
+
+  window.addEventListener("mousemove", (e) => {
+    if (panState) {
+      panX = panState.origPanX + (e.clientX - panState.startX);
+      panY = panState.origPanY + (e.clientY - panState.startY);
+      applyTransform();
+      return;
+    }
+
+    if (marqueeState) {
+      const dx = e.clientX - marqueeState.startX;
+      const dy = e.clientY - marqueeState.startY;
+      if (!marqueeState.moved && Math.hypot(dx, dy) > 4) {
+        marqueeState.moved = true;
+      }
+      if (!marqueeState.moved) return;
+
+      const left = Math.min(marqueeState.startX, e.clientX);
+      const top = Math.min(marqueeState.startY, e.clientY);
+      const width = Math.abs(dx);
+      const height = Math.abs(dy);
+
+      marqueeEl.style.left = `${left}px`;
+      marqueeEl.style.top = `${top}px`;
+      marqueeEl.style.width = `${width}px`;
+      marqueeEl.style.height = `${height}px`;
+      marqueeEl.classList.remove("hidden", "window-mode", "crossing-mode");
+      // 오른쪽으로 긁기(dx >= 0): 전체 포함 / 왼쪽으로 긁기(dx < 0): 닿기만 해도 선택 (#19)
+      marqueeEl.classList.add(dx >= 0 ? "window-mode" : "crossing-mode");
+    }
+  });
+
+  window.addEventListener("mouseup", (e) => {
+    if (panState && e.button === 2) {
+      panState = null;
+      viewportEl.classList.remove("panning");
+      return;
+    }
+
+    if (marqueeState && e.button === 0) {
+      const wasMoved = marqueeState.moved;
+      const startX = marqueeState.startX;
+      const startY = marqueeState.startY;
+      marqueeState = null;
+      marqueeEl.classList.add("hidden");
+
+      if (!wasMoved) {
+        actions.clearSelection();
+        return;
+      }
+
+      const dx = e.clientX - startX;
+      const isWindowMode = dx >= 0; // true = 전체 포함, false = 닿기만 해도 선택
+      const selBox = {
+        left: Math.min(startX, e.clientX),
+        right: Math.max(startX, e.clientX),
+        top: Math.min(startY, e.clientY),
+        bottom: Math.max(startY, e.clientY),
+      };
+
+      const picked = [];
+      for (const wrap of document.querySelectorAll("#nodes-layer .node-wrap")) {
+        const box = wrap.querySelector(".node-box");
+        if (!box) continue;
+        const r = box.getBoundingClientRect();
+        if (isWindowMode) {
+          const enclosed =
+            r.left >= selBox.left &&
+            r.right <= selBox.right &&
+            r.top >= selBox.top &&
+            r.bottom <= selBox.bottom;
+          if (enclosed) picked.push(wrap.dataset.nodeId);
+        } else {
+          const intersects = !(
+            r.right < selBox.left ||
+            r.left > selBox.right ||
+            r.bottom < selBox.top ||
+            r.top > selBox.bottom
+          );
+          if (intersects) picked.push(wrap.dataset.nodeId);
+        }
+      }
+      actions.setSelectedIds(picked);
+    }
+  });
+
+  // 빈 캔버스 좌클릭 더블클릭 -> 앱 화면 전체 보기 (#9)
+  viewportEl.addEventListener("dblclick", (e) => {
+    if (e.button !== 0) return;
+    if (e.target.closest(".node-wrap")) return;
+    actions.fitToScreen();
+  });
+
+  // 에디터 마운트 (요구사항 #5, #14, #15, #20)
+  function mountEditor(editor, node, box) {
+    let isComposing = false;
+    let committed = false;
+    const style = node.style || {};
+    const layout = getState().layout;
+    const depth = layout?.depthMap?.get(node.id) || 4;
+    const pad = getPaddingForNode(style, depth);
+
+    function syncSize() {
+      const textDim = measureTextMetrics(measureEl, editor.value, style);
+      editor.style.width = `${Math.max(36, textDim.width + 6)}px`;
+      editor.style.height = `${Math.max(20, textDim.height)}px`;
+
+      const boxW = Math.max(44, textDim.width + pad.px * 2);
+      const boxH = Math.max(24, textDim.height + pad.py * 2);
+      box.style.minWidth = `${boxW}px`;
+      box.style.minHeight = `${boxH}px`;
+
+      if ((style.shape || "pill") === "hexagon") {
+        applyBoxStyle(box, style, depth, boxW, boxH);
+      }
+    }
+
+    function applyAutoWrapPreservingCursor() {
+      const limit = actions.getWrapChars();
+      const raw = editor.value;
+      const caret = editor.selectionStart ?? raw.length;
+      const before = raw.slice(0, caret);
+      const wrappedBefore = wrapTextByChars(before, limit);
+      const wrappedAll = wrapTextByChars(raw, limit);
+      if (wrappedAll !== raw) {
+        editor.value = wrappedAll;
+        const nextPos = Math.min(wrappedAll.length, wrappedBefore.length);
+        editor.setSelectionRange(nextPos, nextPos);
+      }
+    }
+
+    editor.addEventListener("compositionstart", () => {
+      isComposing = true;
+    });
+
+    editor.addEventListener("compositionend", () => {
+      isComposing = false;
+      applyAutoWrapPreservingCursor();
+      syncSize();
+    });
+
+    editor.addEventListener("input", () => {
+      if (!isComposing) {
+        applyAutoWrapPreservingCursor();
+      }
+      syncSize();
+    });
+
+    async function finishEdit(cancel = false) {
+      if (committed) return;
+      committed = true;
+      const finalText = cancel
+        ? node.text
+        : wrapTextByChars(editor.value, actions.getWrapChars());
+      await actions.commitNodeEdit(node.id, finalText, cancel);
+    }
+
+    editor.addEventListener("keydown", (e) => {
+      e.stopPropagation();
+      if (e.isComposing || isComposing || e.keyCode === 229) return;
+
+      if (e.key === "Enter") {
+        e.preventDefault();
+        if (e.ctrlKey || e.metaKey) {
+          // Ctrl + Enter: 수동 줄바꿈 (#20)
+          const start = editor.selectionStart ?? editor.value.length;
+          const end = editor.selectionEnd ?? start;
+          editor.value = `${editor.value.slice(0, start)}\n${editor.value.slice(end)}`;
+          const nextPos = start + 1;
+          editor.setSelectionRange(nextPos, nextPos);
+          applyAutoWrapPreservingCursor();
+          syncSize();
+        } else {
+          // Enter: 입력 완료 (#14, #20)
+          finishEdit(false);
+        }
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        finishEdit(true);
+      }
+    });
+
+    editor.addEventListener("blur", () => {
+      finishEdit(false);
+    });
+
+    requestAnimationFrame(() => {
+      syncSize();
+      editor.focus();
+      const len = editor.value.length;
+      editor.setSelectionRange(len, len);
+    });
+  }
+
+  let lastPasteHandledAt = 0;
+
+  // 전역 키보드 단축키
+  window.addEventListener("keydown", (e) => {
+    const tag = document.activeElement?.tagName;
+    const isEditor = document.activeElement?.classList?.contains("node-editor");
+
+    // Ctrl + V 폴백: paste 이벤트가 발생하지 않는 환경에서도 navigator.clipboard.read() 시도
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "v") {
+      if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && !isEditor) return;
+      const triggerAt = Date.now();
+      setTimeout(async () => {
+        if (lastPasteHandledAt >= triggerAt) return;
+        if (!navigator.clipboard?.read) return;
+        try {
+          const clipItems = await navigator.clipboard.read();
+          const imageFiles = [];
+          for (const cItem of clipItems) {
+            const imgType = cItem.types.find((t) => t.startsWith("image/"));
+            if (!imgType) continue;
+            const blob = await cItem.getType(imgType);
+            const ext = imgType.split("/")[1]?.split(";")[0] || "png";
+            imageFiles.push(new File([blob], `capture_${Date.now()}.${ext}`, { type: imgType }));
+          }
+          if (!imageFiles.length) return;
+          const state = getState();
+          const targetId = state.editingNodeId || [...state.selectedIds][0];
+          if (!targetId) {
+            actions.notifyNoSelectionForPaste?.();
+            return;
+          }
+          lastPasteHandledAt = Date.now();
+          await actions.pasteImagesToNode(targetId, imageFiles);
+        } catch {
+          // 클립보드 권한이 없거나 텍스트만 있는 경우 무시
+        }
+      }, 60);
+      return;
+    }
+
+    const state = getState();
+    if (state.editingNodeId) return;
+
+    if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+
+    // Alt + ↓ / Alt + ↑: 한 단계씩 펼치기/접기 (#13)
+    if (e.altKey && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      actions.stepCollapse(e.key === "ArrowDown" ? "expand" : "collapse");
+      return;
+    }
+
+    // Space: 하위 글상자 추가 (#5)
+    if (e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+      e.preventDefault();
+      actions.addChildToSelected();
+      return;
+    }
+
+    // Delete / Backspace: 선택 노드 삭제
+    if (e.key === "Delete") {
+      e.preventDefault();
+      actions.deleteSelectedNodes();
+      return;
+    }
+
+    // F2: 선택 노드 편집
+    if (e.key === "F2") {
+      e.preventDefault();
+      actions.editSelectedNode();
+    }
+  });
+
+  // Ctrl + V 클립보드 이미지 직접 붙여넣기 (#8)
+  document.addEventListener("paste", async (e) => {
+    const tag = document.activeElement?.tagName;
+    const isEditor = document.activeElement?.classList?.contains("node-editor");
+    if ((tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") && !isEditor) return;
+
+    const imageFiles = [];
+    const items = e.clipboardData?.items;
+    if (items) {
+      for (const item of items) {
+        if (item.type && item.type.startsWith("image/")) {
+          const file = item.getAsFile();
+          if (file) imageFiles.push(file);
+        }
+      }
+    }
+    if (!imageFiles.length && e.clipboardData?.files?.length) {
+      for (const f of e.clipboardData.files) {
+        if (f.type && f.type.startsWith("image/")) {
+          imageFiles.push(f);
+        }
+      }
+    }
+    if (!imageFiles.length) return;
+
+    lastPasteHandledAt = Date.now();
+    e.preventDefault();
+
+    const state = getState();
+    const targetId = state.editingNodeId || [...state.selectedIds][0];
+    if (!targetId) {
+      actions.notifyNoSelectionForPaste?.();
+      return;
+    }
+
+    await actions.pasteImagesToNode(targetId, imageFiles);
+  });
+
+  return {
+    applyTransform,
+    fitToScreen,
+    mountEditor,
+  };
+}

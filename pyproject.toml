@@ -1,0 +1,17 @@
+[project]
+name = "gardening-mindmap"
+version = "0.1.0"
+description = "ThinkWise 스타일 텃밭관리 마인드맵 앱"
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115.0",
+    "uvicorn[standard]>=0.32.0",
+    "python-multipart>=0.0.12",
+    "websockets>=13.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "httpx>=0.27.0",
+]

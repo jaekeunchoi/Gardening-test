@@ -1,0 +1,252 @@
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("MINDMAP_DATA_DIR", str(tmp_path / "data"))
+    from app.main import app
+
+    with TestClient(app) as tc:
+        yield tc
+
+
+def test_seed_structure_and_font_sizes(client: TestClient):
+    res = client.get("/api/maps")
+    assert res.status_code == 200
+    maps = res.json()["maps"]
+    assert len(maps) == 1
+    assert maps[0]["title"] == "텃밭농사"
+
+    detail = client.get(f"/api/maps/{maps[0]['id']}").json()
+    nodes = detail["nodes"]
+    by_text = {n["text"]: n for n in nodes}
+
+    assert by_text["텃밭농사"]["style"]["fontSize"] == 24
+    assert by_text["텃밭농사"]["style"]["fontWeight"] == "bold"
+    assert by_text["2025년"]["style"]["fontSize"] == 16
+    assert by_text["4월"]["style"]["fontSize"] == 14
+    assert by_text["6월"]["collapsed"] is True
+    assert by_text["키작은강남콩"]["style"]["fontSize"] == 12
+    assert by_text["키작은강남콩"]["style"]["shape"] == "hexagon"
+    assert by_text["파종시기: 봄 4월~6월, 가을 8~9월"]["style"]["fontSize"] == 12
+
+
+def test_node_crud_batch_and_subtree_delete(client: TestClient):
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+    nodes = client.get(f"/api/maps/{map_id}").json()["nodes"]
+    april = next(n for n in nodes if n["text"] == "4월")
+
+    # 4월(3단계) 아래에 새 노드 생성 -> 4단계 기본 스타일(12pt, pill)
+    created = client.post(
+        f"/api/maps/{map_id}/nodes",
+        json={"parent_id": april["id"], "text": "토마토 모종"},
+    )
+    assert created.status_code == 200
+    child = created.json()["node"]
+    assert child["style"]["fontSize"] == 12
+    assert child["style"]["shape"] == "pill"
+
+    # 5단계 생성 -> 12pt, none
+    grand = client.post(
+        f"/api/maps/{map_id}/nodes",
+        json={"parent_id": child["id"], "text": "지주대 세우기"},
+    ).json()["node"]
+    assert grand["style"]["fontSize"] == 12
+    assert grand["style"]["shape"] == "none"
+
+    # 일괄 스타일 적용
+    bs = client.post(
+        "/api/nodes/batch-style",
+        json={"node_ids": [child["id"]], "style_patch": {"bgColor": "#FFE4E6", "shape": "hexagon"}},
+    )
+    assert bs.status_code == 200
+    assert bs.json()["nodes"][0]["style"]["shape"] == "hexagon"
+
+    # 일괄 접기
+    bc = client.post(
+        "/api/nodes/batch-collapse",
+        json={"items": [{"id": child["id"], "collapsed": True}]},
+    )
+    assert bc.status_code == 200
+
+    # 서브트리 삭제 시 자식/손자 함께 삭제
+    del_res = client.delete(f"/api/nodes/{child['id']}")
+    assert del_res.status_code == 200
+    deleted_ids = set(del_res.json()["deleted_ids"])
+    assert child["id"] in deleted_ids
+    assert grand["id"] in deleted_ids
+
+
+def test_attachments_and_open_native(client: TestClient):
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+    nodes = client.get(f"/api/maps/{map_id}").json()["nodes"]
+    bean = next(n for n in nodes if n["text"] == "키작은강남콩")
+
+    up = client.post(
+        f"/api/nodes/{bean['id']}/attachments",
+        files={"file": ("텃밭계획.xlsx", b"dummy-xlsx-bytes", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up.status_code == 200
+    att = up.json()["attachment"]
+    assert att["original_filename"] == "텃밭계획.xlsx"
+
+    # 파일 다운로드/인라인 조회
+    got = client.get(f"/api/attachments/{att['id']}/file")
+    assert got.status_code == 200
+    assert got.content == b"dummy-xlsx-bytes"
+
+    # 로컬 클라이언트 open-native -> os.startfile 호출 확인
+    with patch("app.main.is_local_client", return_value=True), patch("app.main.sys.platform", "win32"), patch.object(
+        os, "startfile", create=True
+    ) as mock_startfile:
+        native_res = client.post(f"/api/attachments/{att['id']}/open-native")
+        assert native_res.status_code == 200
+        assert native_res.json()["opened_native"] is True
+        mock_startfile.assert_called_once()
+
+    # 원격 클라이언트 open-native -> fallback_url 반환
+    with patch("app.main.is_local_client", return_value=False):
+        remote_res = client.post(f"/api/attachments/{att['id']}/open-native")
+        assert remote_res.status_code == 200
+        assert remote_res.json()["opened_native"] is False
+        assert "fallback_url" in remote_res.json()
+
+    # 삭제
+    d = client.delete(f"/api/attachments/{att['id']}")
+    assert d.status_code == 200
+
+
+def test_inline_images_upload_resize_delete(client: TestClient):
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+    nodes = client.get(f"/api/maps/{map_id}").json()["nodes"]
+    bean = next(n for n in nodes if n["text"] == "키작은강남콩")
+
+    up = client.post(
+        f"/api/nodes/{bean['id']}/inline-images",
+        files={"file": ("crop.png", b"\x89PNG\r\n\x1a\n", "image/png")},
+    )
+    assert up.status_code == 200
+    img = up.json()["image"]
+
+    # 이미지 서빙 확인
+    img_res = client.get(img["url"])
+    assert img_res.status_code == 200
+
+    # 리사이즈
+    rs = client.patch(
+        f"/api/nodes/{bean['id']}/inline-images/{img['id']}",
+        json={"width": 320},
+    )
+    assert rs.status_code == 200
+    assert rs.json()["inline_images"][0]["width"] == 320
+
+    # 삭제
+    dl = client.delete(f"/api/nodes/{bean['id']}/inline-images/{img['id']}")
+    assert dl.status_code == 200
+    assert dl.json()["inline_images"] == []
+
+
+def test_collab_invites_and_websocket_sync(client: TestClient):
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+    nodes = client.get(f"/api/maps/{map_id}").json()["nodes"]
+    april = next(n for n in nodes if n["text"] == "4월")
+
+    # 뷰어 초대 생성
+    inv_viewer = client.post(
+        f"/api/maps/{map_id}/invites",
+        json={"created_by": "관리자", "role": "viewer", "label": "구경용"},
+    ).json()["invite"]
+
+    # 뷰어는 쓰기 차단(403)
+    denied = client.post(
+        f"/api/maps/{map_id}/nodes",
+        headers={"X-Invite-Token": inv_viewer["token"]},
+        json={"parent_id": april["id"], "text": "불가"},
+    )
+    assert denied.status_code == 403
+
+    # 편집자 초대 생성
+    inv_editor = client.post(
+        f"/api/maps/{map_id}/invites",
+        json={"created_by": "관리자", "role": "editor", "label": "가족"},
+    ).json()["invite"]
+
+    # WebSocket 동기화 확인
+    with client.websocket_connect(f"/ws/{map_id}?client_id=peer1&name=협업자&invite={inv_editor['token']}") as ws:
+        presence_msg = ws.receive_json()
+        assert presence_msg["type"] == "presence"
+
+        # 편집자 토큰으로 다른 클라이언트(owner)가 노드 추가 -> peer1에게 sync 전송
+        ok = client.post(
+            f"/api/maps/{map_id}/nodes",
+            headers={"X-Client-Id": "owner1", "X-Invite-Token": inv_editor["token"]},
+            json={"parent_id": april["id"], "text": "실시간 추가"},
+        )
+        assert ok.status_code == 200
+        sync_msg = ws.receive_json()
+        assert sync_msg["type"] == "sync"
+        assert sync_msg["reason"] == "node_created"
+
+    # 초대 비활성화 후 접근 차단
+    client.patch(f"/api/invites/{inv_editor['token']}", json={"active": False})
+    blocked = client.get(f"/api/maps/{map_id}?invite={inv_editor['token']}")
+    assert blocked.status_code == 403
+
+
+def test_vercel_mode_entrypoint_and_urls(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    import tempfile
+    from app import database as db
+
+    monkeypatch.delenv("MINDMAP_DATA_DIR", raising=False)
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+
+    assert db.is_vercel_env() is True
+    assert db.get_data_dir() == tmp_path / "gardening_mindmap_data"
+
+    from api.index import app as vercel_app
+
+    with TestClient(vercel_app, base_url="https://gardening-mindmap.vercel.app") as vc:
+        maps = vc.get("/api/maps").json()["maps"]
+        assert len(maps) >= 1
+        detail = vc.get(f"/api/maps/{maps[0]['id']}").json()
+        assert detail["is_vercel"] is True
+        assert detail["supports_websocket"] is False
+        assert detail["lan_base_url"] == "https://gardening-mindmap.vercel.app"
+
+        inv = vc.post(
+            f"/api/maps/{maps[0]['id']}/invites",
+            json={"created_by": "작성자", "role": "editor", "label": "배포공유"},
+        ).json()
+        assert inv["lan_url"].startswith("https://gardening-mindmap.vercel.app/?map=")
+
+
+def test_export_and_import_map_json(client: TestClient):
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+    orig_detail = client.get(f"/api/maps/{map_id}").json()
+
+    exported = client.get(f"/api/maps/{map_id}/export")
+    assert exported.status_code == 200
+    bundle = exported.json()
+    assert bundle["title"] == "텃밭농사"
+    assert len(bundle["nodes"]) == len(orig_detail["nodes"])
+
+    bundle["title"] = "백업 복원 테스트"
+    imported = client.post("/api/maps/import", json=bundle)
+    assert imported.status_code == 200
+    new_map = imported.json()["map"]
+    assert new_map["title"] == "백업 복원 테스트"
+    assert len(new_map["nodes"]) == len(orig_detail["nodes"])
+    # 새 ID로 매핑되면서도 부모-자식 계층 구조는 유지
+    old_ids = {n["id"] for n in orig_detail["nodes"]}
+    new_ids = {n["id"] for n in new_map["nodes"]}
+    assert old_ids.isdisjoint(new_ids)
+    assert sum(1 for n in new_map["nodes"] if n["parent_id"] is None) == 1
+

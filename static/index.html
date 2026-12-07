@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>텃밭관리 마인드맵 (ThinkWise 스타일)</title>
+  <link rel="stylesheet" href="/static/styles.css?v=3" />
+</head>
+<body>
+  <!-- 상단 메인 툴바 -->
+  <header id="topbar">
+    <div class="topbar-left">
+      <div class="brand-badge">🌱 텃밭 마인드맵</div>
+      <select id="map-selector" title="마인드맵 선택"></select>
+      <button id="btn-new-map" class="btn btn-sm" title="새 마인드맵 만들기">+ 새 맵</button>
+      <button id="btn-export-json" class="btn btn-sm" title="현재 마인드맵을 JSON 파일로 백업">💾 백업</button>
+      <button id="btn-import-json" class="btn btn-sm" title="백업된 JSON 파일 불러오기">📂 불러오기</button>
+      <button id="btn-add-child" class="btn btn-sm btn-primary" title="선택 노드에 하위 글상자 추가 (Space)">+ 하위 추가 (Space)</button>
+      <button id="btn-add-inline-img" class="btn btn-sm" title="선택한 글상자 하단에 사진 바로 추가 (또는 Ctrl+V)">🖼️ 하단 사진</button>
+      <button id="btn-delete-node" class="btn btn-sm btn-danger-outline" title="선택 노드 삭제 (Delete)">삭제</button>
+      <div class="divider"></div>
+      <button id="btn-fit" class="btn btn-sm" title="전체 화면 맞추기 (빈 바탕 더블클릭)">전체보기</button>
+      <span id="zoom-label" class="zoom-label">100%</span>
+      <label class="wrap-setting" title="자동 줄바꿈 글자 수">
+        줄바꿈:
+        <input id="wrap-chars-input" type="number" min="10" max="120" value="40" />자
+      </label>
+    </div>
+
+    <div class="topbar-right">
+      <div id="presence-list" class="presence-list" title="현재 접속 중인 사용자"></div>
+      <span id="role-badge" class="role-badge hidden"></span>
+      <button id="btn-collab" class="btn btn-sm btn-accent">👥 협업 초대</button>
+      <button id="btn-help" class="btn btn-sm" title="단축키 및 사용법">?</button>
+    </div>
+  </header>
+
+  <!-- 노드 클릭 시 나타나는 플로팅 스타일 툴바 (요구사항 #2) -->
+  <div id="style-toolbar" class="style-toolbar hidden" role="toolbar" aria-label="글상자 스타일">
+    <label class="st-group" title="글자 크기 (pt)">
+      <span>크기</span>
+      <select id="st-font-size">
+        <option value="10">10pt</option>
+        <option value="12">12pt</option>
+        <option value="14">14pt</option>
+        <option value="16">16pt</option>
+        <option value="18">18pt</option>
+        <option value="20">20pt</option>
+        <option value="24">24pt</option>
+        <option value="28">28pt</option>
+        <option value="32">32pt</option>
+      </select>
+    </label>
+
+    <button id="st-bold" class="btn-icon" title="굵게"><strong>B</strong></button>
+
+    <label class="st-group" title="문자 색상">
+      <span>글자색</span>
+      <input id="st-color" type="color" value="#111827" />
+    </label>
+
+    <label class="st-group" title="채우기 색상">
+      <span>채우기</span>
+      <input id="st-bg-color" type="color" value="#FFFFFF" />
+      <button id="st-bg-transparent" class="btn-mini" title="채우기 투명">투명</button>
+    </label>
+
+    <label class="st-group" title="테두리 색상">
+      <span>테두리</span>
+      <input id="st-border-color" type="color" value="#2E66C2" />
+    </label>
+
+    <label class="st-group" title="테두리 종류">
+      <select id="st-border-style">
+        <option value="solid">실선</option>
+        <option value="double">이중선</option>
+        <option value="dashed">점선</option>
+        <option value="none">테두리 없음</option>
+      </select>
+    </label>
+
+    <label class="st-group" title="테두리 두께">
+      <select id="st-border-width">
+        <option value="0">0px</option>
+        <option value="1">1px</option>
+        <option value="1.5">1.5px</option>
+        <option value="2">2px</option>
+        <option value="3">3px</option>
+        <option value="4">4px</option>
+      </select>
+    </label>
+
+    <label class="st-group" title="상자 모양">
+      <span>모양</span>
+      <select id="st-shape">
+        <option value="double-rounded">이중 둥근상자</option>
+        <option value="rounded">둥근 사각형</option>
+        <option value="rect">직사각형</option>
+        <option value="pill">캡슐형</option>
+        <option value="hexagon">육각형</option>
+        <option value="none">상자 없음</option>
+      </select>
+    </label>
+
+    <div class="divider"></div>
+    <button id="st-attach-btn" class="btn-mini btn-mini-blue" title="선택 노드에 파일 첨부">📎 파일 첨부</button>
+    <button id="st-inline-img-btn" class="btn-mini btn-mini-green" title="선택한 글상자 하단에 사진 바로 추가">🖼️ 하단 사진 추가</button>
+  </div>
+
+  <!-- 메인 흰색 캔버스 뷰포트 (요구사항 #17) -->
+  <main id="viewport" tabindex="0">
+    <div id="world">
+      <svg id="connectors-svg"></svg>
+      <div id="nodes-layer"></div>
+    </div>
+    <!-- CAD 스타일 좌/우 드래그 선택 박스 (요구사항 #19) -->
+    <div id="marquee-box" class="marquee-box hidden"></div>
+  </main>
+
+  <!-- 첨부파일 호버 툴팁 (요구사항 #7) -->
+  <div id="att-tooltip" class="att-tooltip hidden"></div>
+
+  <!-- 숨겨진 파일 입력 -->
+  <input id="hidden-file-input" type="file" multiple class="hidden" />
+  <input id="hidden-inline-image-input" type="file" accept="image/*" multiple class="hidden" />
+  <input id="hidden-import-json" type="file" accept=".json,application/json" class="hidden" />
+
+  <!-- 텍스트 너비/높이 실시간 측정기 -->
+  <div id="text-measure" aria-hidden="true"></div>
+
+  <!-- 크기 조절 가능한 첨부파일 뷰어 창 (요구사항 #16) -->
+  <div id="attachment-viewer" class="viewer-window hidden" style="width: 680px; height: 520px; left: 140px; top: 90px;">
+    <div id="viewer-header" class="viewer-header">
+      <span id="viewer-title" class="viewer-title">첨부파일 보기</span>
+      <div class="viewer-actions">
+        <button id="viewer-zoom-out" class="btn-mini" title="축소">-</button>
+        <span id="viewer-zoom-label" class="viewer-zoom-label">100%</span>
+        <button id="viewer-zoom-in" class="btn-mini" title="확대">+</button>
+        <button id="viewer-zoom-reset" class="btn-mini" title="원래 크기">1:1</button>
+        <a id="viewer-download" class="btn-mini" download>다운로드</a>
+        <button id="viewer-close" class="btn-mini btn-mini-danger" title="닫기">✕</button>
+      </div>
+    </div>
+    <div id="viewer-body" class="viewer-body"></div>
+    <div id="viewer-resize-handle" class="viewer-resize-handle" title="드래그하여 창 크기 조절"></div>
+  </div>
+
+  <!-- 협업 초대 모달 (요구사항 #3) -->
+  <div id="collab-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>👥 협업 초대 및 실시간 공유</h3>
+        <button id="collab-close" class="btn-mini">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-row">
+          <label>내 표시 이름</label>
+          <div class="inline-row">
+            <input id="collab-my-name" type="text" placeholder="작성자 이름" maxlength="20" />
+            <button id="collab-save-name" class="btn btn-sm">이름 적용</button>
+          </div>
+        </div>
+
+        <hr class="modal-sep" />
+
+        <div class="form-row">
+          <label>새 초대 링크 만들기</label>
+          <div class="inline-row">
+            <input id="invite-label-input" type="text" placeholder="초대 메모 (예: 가족, 공동작업자)" />
+            <select id="invite-role-select">
+              <option value="editor">편집자 (수정 가능)</option>
+              <option value="viewer">뷰어 (읽기 전용)</option>
+            </select>
+            <button id="btn-create-invite" class="btn btn-sm btn-primary">링크 생성</button>
+          </div>
+        </div>
+
+        <div id="latest-invite-box" class="latest-invite-box hidden">
+          <div class="hint-text">같은 Wi-Fi/네트워크 협업자는 아래 LAN 주소를 공유하세요:</div>
+          <div class="inline-row">
+            <input id="latest-invite-lan" type="text" readonly />
+            <button id="btn-copy-lan" class="btn btn-sm btn-accent">LAN 복사</button>
+          </div>
+          <div class="hint-text" style="margin-top:6px;">내 PC 테스트용 로컬 주소:</div>
+          <div class="inline-row">
+            <input id="latest-invite-local" type="text" readonly />
+            <button id="btn-copy-local" class="btn btn-sm">로컬 복사</button>
+          </div>
+        </div>
+
+        <div class="form-row" style="margin-top:14px;">
+          <label>발급된 초대 목록</label>
+          <div id="invite-list" class="invite-list"></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 단축키 안내 모달 -->
+  <div id="help-modal" class="modal-backdrop hidden">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>⌨️ 단축키 및 사용 안내</h3>
+        <button id="help-close" class="btn-mini">✕</button>
+      </div>
+      <div class="modal-body help-body">
+        <ul>
+          <li><strong>Space</strong>: 선택한 글상자 아래에 하위 글상자 추가</li>
+          <li><strong>더블클릭 (글상자)</strong>: 텍스트 수정 (40자 초과 시 자동 줄바꿈)</li>
+          <li><strong>Ctrl + Enter</strong>: 글상자 안에서 수동 줄바꿈</li>
+          <li><strong>Enter</strong> 또는 <strong>바깥 클릭</strong>: 입력 완료 (새 글상자가 비어 있으면 자동 삭제)</li>
+          <li><strong>작은 원형 숫자 배지 클릭</strong>: 3단계 이하 하위 단계 접기 / 펼치기</li>
+          <li><strong>Alt + ↓ / Alt + ↑</strong>: 선택 노드의 하위 단계를 한 단계씩 펼치기 / 접기</li>
+          <li><strong>Ctrl + V</strong>: 클립보드에 복사한 그림을 글상자 하단에 바로 붙여넣기</li>
+          <li><strong>글상자 우측 📎 아이콘</strong>: 마우스 올리면 파일명 표시, 클릭 시 열기 (엑셀/PPT는 직접 실행)</li>
+          <li><strong>우클릭 드래그</strong>: 화면 상하좌우 이동 / <strong>마우스 휠</strong>: 확대·축소</li>
+          <li><strong>빈 바탕 더블클릭</strong>: 앱 화면 전체가 보이게 자동 맞춤</li>
+          <li><strong>좌클릭 드래그 (오른쪽 방향)</strong>: 전체가 포함되어야 선택 (파란 실선)</li>
+          <li><strong>좌클릭 드래그 (왼쪽 방향)</strong>: 닿기만 해도 선택 (초록 점선)</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+
+  <!-- 알림 토스트 -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/static/js/app.js?v=3"></script>
+</body>
+</html>
