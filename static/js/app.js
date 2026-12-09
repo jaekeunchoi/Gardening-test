@@ -3,16 +3,13 @@
  */
 
 import { computeLayout } from "./layout.js";
-import { renderMindmap } from "./renderer.js?v=8";
+import { renderMindmap } from "./renderer.js?v=9";
 import { initStyleBar } from "./stylebar.js";
-import { initAttachmentManager } from "./attachments.js?v=8";
-import { initCollabManager } from "./collab.js";
-import { initInteractions } from "./interactions.js?v=8";
+import { initAttachmentManager } from "./attachments.js?v=9";
+import { initInteractions } from "./interactions.js?v=9";
+import { createLocalStorageApi, STORAGE_KEY } from "./storage.js?v=9";
 
-const clientId = Math.random().toString(36).slice(2, 10);
-const urlParams = new URLSearchParams(location.search);
-let currentMapId = urlParams.get("map") || null;
-const inviteToken = urlParams.get("invite") || "";
+let currentMapId = null;
 
 const state = {
   maps: [],
@@ -54,119 +51,14 @@ function isReadOnly() {
   return state.role === "viewer";
 }
 
-function getHeaders(extra = {}) {
-  const h = { "X-Client-Id": clientId, ...extra };
-  if (inviteToken) h["X-Invite-Token"] = inviteToken;
-  return h;
-}
+const api = createLocalStorageApi();
 
-async function req(url, options = {}) {
-  const res = await fetch(url, {
-    ...options,
-    headers: getHeaders(options.headers || {}),
-  });
-  if (!res.ok) {
-    let msg = `요청 실패 (${res.status})`;
-    try {
-      const err = await res.json();
-      if (err.detail) msg = err.detail;
-    } catch {
-      // ignore
-    }
-    throw new Error(msg);
-  }
-  return res.json();
+function renderLocalStorageBadge() {
+  const el = document.getElementById("presence-list");
+  if (!el) return;
+  el.innerHTML =
+    '<span class="presence-pill" title="모든 변경 사항이 이 브라우저(localStorage)에만 자동 저장됩니다"><span class="presence-dot" style="background:#059669"></span><span>🔒 내 기기 저장</span></span>';
 }
-
-const api = {
-  listMaps: () => req("/api/maps"),
-  createMap: (title) =>
-    req("/api/maps", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ title }),
-    }),
-  getMap: (mapId) =>
-    req(`/api/maps/${mapId}${inviteToken ? `?invite=${encodeURIComponent(inviteToken)}` : ""}`),
-  exportMap: (mapId) => req(`/api/maps/${mapId}/export`),
-  importMap: (bundle) =>
-    req("/api/maps/import", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(bundle),
-    }),
-  createNode: (mapId, body) =>
-    req(`/api/maps/${mapId}/nodes`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  updateNode: (nodeId, body) =>
-    req(`/api/nodes/${nodeId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  moveNode: (nodeId, targetId, direction) =>
-    req(`/api/nodes/${nodeId}/move`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_id: targetId, direction }),
-    }),
-  batchStyle: (nodeIds, stylePatch) =>
-    req("/api/nodes/batch-style", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ node_ids: nodeIds, style_patch: stylePatch }),
-    }),
-  batchCollapse: (items) =>
-    req("/api/nodes/batch-collapse", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ items }),
-    }),
-  batchDelete: (nodeIds) =>
-    req("/api/nodes/batch-delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ node_ids: nodeIds }),
-    }),
-  deleteNode: (nodeId) => req(`/api/nodes/${nodeId}`, { method: "DELETE" }),
-  uploadAttachment: (nodeId, file) => {
-    const fd = new FormData();
-    fd.append("file", file);
-    return req(`/api/nodes/${nodeId}/attachments`, { method: "POST", body: fd });
-  },
-  openAttachmentNative: (attId) =>
-    req(`/api/attachments/${attId}/open-native`, { method: "POST" }),
-  deleteAttachment: (attId) => req(`/api/attachments/${attId}`, { method: "DELETE" }),
-  uploadInlineImage: (nodeId, file) => {
-    const fd = new FormData();
-    fd.append("file", file);
-    return req(`/api/nodes/${nodeId}/inline-images`, { method: "POST", body: fd });
-  },
-  resizeInlineImage: (nodeId, imgId, width) =>
-    req(`/api/nodes/${nodeId}/inline-images/${imgId}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ width }),
-    }),
-  deleteInlineImage: (nodeId, imgId) =>
-    req(`/api/nodes/${nodeId}/inline-images/${imgId}`, { method: "DELETE" }),
-  createInvite: (mapId, body) =>
-    req(`/api/maps/${mapId}/invites`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  listInvites: (mapId) => req(`/api/maps/${mapId}/invites`),
-  updateInvite: (token, body) =>
-    req(`/api/invites/${token}`, {
-      method: "PATCH",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-};
 
 const styleBar = initStyleBar({
   getSelectedNodes: () => state.nodes.filter((n) => state.selectedIds.has(n.id)),
@@ -199,20 +91,6 @@ const attMgr = initAttachmentManager({
   showToast,
   isReadOnly,
   onRefresh: () => reloadMap(false),
-});
-
-const collabMgr = initCollabManager({
-  api,
-  clientId,
-  getMapId: () => currentMapId,
-  getInviteToken: () => inviteToken,
-  showToast,
-  isReadOnly,
-  onRemoteSync: () => {
-    if (!state.editingNodeId) {
-      reloadMap(false);
-    }
-  },
 });
 
 const interactions = initInteractions({
@@ -621,10 +499,10 @@ async function refreshMapSelector() {
 
 mapSelector.addEventListener("change", async () => {
   currentMapId = mapSelector.value;
+  api.setActiveMapId(currentMapId);
   state.selectedIds.clear();
   state.editingNodeId = null;
   await reloadMap(true);
-  collabMgr.connectWebSocket(currentMapId, state.supportsWebsocket);
 });
 
 document.getElementById("btn-new-map").addEventListener("click", async () => {
@@ -633,9 +511,9 @@ document.getElementById("btn-new-map").addEventListener("click", async () => {
   try {
     const res = await api.createMap(title);
     currentMapId = res.map.id;
+    api.setActiveMapId(currentMapId);
     await refreshMapSelector();
     await reloadMap(true);
-    collabMgr.connectWebSocket(currentMapId, state.supportsWebsocket);
   } catch (err) {
     showToast(err.message);
   }
@@ -655,7 +533,7 @@ document.getElementById("btn-export-json").addEventListener("click", async () =>
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast("마인드맵 JSON 백업 파일을 저장했습니다.");
+    showToast("마인드맵을 JSON 파일로 내보냈습니다.");
   } catch (err) {
     showToast(err.message);
   }
@@ -674,14 +552,32 @@ importJsonInput.addEventListener("change", async () => {
     const bundle = JSON.parse(text);
     const res = await api.importMap(bundle);
     currentMapId = res.map.id;
+    api.setActiveMapId(currentMapId);
     state.selectedIds.clear();
     state.editingNodeId = null;
     await refreshMapSelector();
     await reloadMap(true);
-    collabMgr.connectWebSocket(currentMapId, state.supportsWebsocket);
     showToast(`'${res.map.title}' 마인드맵을 불러왔습니다.`);
   } catch (err) {
     showToast(`불러오기 실패: ${err.message}`);
+  }
+});
+
+document.getElementById("btn-reset-local")?.addEventListener("click", async () => {
+  if (!window.confirm("현재 브라우저에 저장된 데이터를 모두 지우고 기본 초기 마인드맵으로 되돌릴까요?")) {
+    return;
+  }
+  try {
+    const res = await api.resetToDefault();
+    currentMapId = res.map.id;
+    api.setActiveMapId(currentMapId);
+    state.selectedIds.clear();
+    state.editingNodeId = null;
+    await refreshMapSelector();
+    await reloadMap(true);
+    showToast("기본 초기 마인드맵으로 복원했습니다.");
+  } catch (err) {
+    showToast(err.message);
   }
 });
 
@@ -712,13 +608,21 @@ helpModal.addEventListener("mousedown", (e) => {
   if (e.target === helpModal) helpModal.classList.add("hidden");
 });
 
+window.addEventListener("storage", (e) => {
+  if (e.key === STORAGE_KEY && !state.editingNodeId) {
+    currentMapId = api.getActiveMapId();
+    refreshMapSelector().then(() => reloadMap(false));
+  }
+});
+
 // 초기 부팅
 async function bootstrap() {
   try {
+    renderLocalStorageBadge();
+    currentMapId = api.getActiveMapId();
     await refreshMapSelector();
     if (currentMapId) {
       await reloadMap(true);
-      collabMgr.connectWebSocket(currentMapId, state.supportsWebsocket);
     }
   } catch (err) {
     showToast(`초기화 오류: ${err.message}`);

@@ -41,6 +41,14 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
   let hideTimer = null;
   let viewerScale = 1;
   let viewerImgEl = null;
+  let activeBlobUrl = null;
+
+  function revokeActiveBlobUrl() {
+    if (activeBlobUrl) {
+      URL.revokeObjectURL(activeBlobUrl);
+      activeBlobUrl = null;
+    }
+  }
 
   function clearHideTimer() {
     if (hideTimer) {
@@ -115,6 +123,32 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
 
   async function openAttachment(att) {
     const ext = getExt(att.original_filename);
+    if (att.data_url) {
+      if (IMAGE_EXTS.has(ext)) {
+        openImageViewer(att.original_filename, att.data_url, att.data_url);
+        return;
+      }
+      if (ext === "pdf" || ext === "txt") {
+        try {
+          const blob = await (await fetch(att.data_url)).blob();
+          revokeActiveBlobUrl();
+          activeBlobUrl = URL.createObjectURL(blob);
+          openIframeViewer(att.original_filename, activeBlobUrl, att.data_url);
+        } catch {
+          openIframeViewer(att.original_filename, att.data_url, att.data_url);
+        }
+        return;
+      }
+      const a = document.createElement("a");
+      a.href = att.data_url;
+      a.download = att.original_filename || "attachment";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      showToast(`파일을 다운로드합니다: ${att.original_filename}`);
+      return;
+    }
+
     // 요구사항 #18: 엑셀·파워포인트는 다운로드 없이 로컬 프로그램 직접 실행
     if (NATIVE_EXTS.has(ext)) {
       try {
@@ -218,6 +252,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
     viewer.classList.add("hidden");
     viewerBody.innerHTML = "";
     viewerImgEl = null;
+    revokeActiveBlobUrl();
   });
 
   viewer.addEventListener("mousedown", (e) => e.stopPropagation());
@@ -332,7 +367,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
   async function compressImageIfNeeded(file) {
     if (!file || !file.type?.startsWith("image/")) return file;
     if (file.type === "image/gif" || file.type === "image/svg+xml") return file;
-    if (file.size <= 1.2 * 1024 * 1024) return file;
+    if (file.size <= 400 * 1024) return file;
 
     const url = URL.createObjectURL(file);
     try {
@@ -342,7 +377,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
         el.onerror = reject;
         el.src = url;
       });
-      const maxSide = 1600;
+      const maxSide = 1200;
       const w = img.naturalWidth || img.width;
       const h = img.naturalHeight || img.height;
       if (!w || !h) return file;
@@ -357,7 +392,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
       if (!ctx) return file;
       ctx.drawImage(img, 0, 0, targetW, targetH);
 
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.84));
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.80));
       if (!blob || blob.size >= file.size) return file;
       const baseName = (file.name || "photo").replace(/\.[^.]+$/, "");
       return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });

@@ -182,7 +182,8 @@ manager = ConnectionManager()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    _ensure_ready()
+    if not db.is_postgres_enabled():
+        _ensure_ready()
     yield
 
 
