@@ -62,9 +62,17 @@ def get_lan_ip() -> str:
         return "127.0.0.1"
 
 
+_ready_db_identity: Optional[str] = None
+
+
 def _ensure_ready() -> None:
+    global _ready_db_identity
+    identity = db.get_db_identity()
+    if _ready_db_identity == identity:
+        return
     db.init_db()
     ensure_seed_data()
+    _ready_db_identity = identity
 
 
 def _build_base_urls(request: Request) -> tuple[str, str]:
@@ -173,8 +181,7 @@ manager = ConnectionManager()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    db.init_db()
-    ensure_seed_data()
+    _ensure_ready()
     yield
 
 
@@ -194,6 +201,7 @@ async def health() -> dict:
     _ensure_ready()
     return {
         "ok": True,
+        "database": "postgres" if db.is_postgres_enabled() else "sqlite",
         "is_vercel": db.is_vercel_env(),
         "supports_websocket": not db.is_vercel_env(),
     }

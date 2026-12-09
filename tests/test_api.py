@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.setenv("MINDMAP_DATA_DIR", str(tmp_path / "data"))
     from app.main import app
 
@@ -204,6 +205,7 @@ def test_vercel_mode_entrypoint_and_urls(tmp_path: Path, monkeypatch: pytest.Mon
     import tempfile
     from app import database as db
 
+    monkeypatch.delenv("DATABASE_URL", raising=False)
     monkeypatch.delenv("MINDMAP_DATA_DIR", raising=False)
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))

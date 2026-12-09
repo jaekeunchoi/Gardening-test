@@ -8,12 +8,29 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Any, Iterator, Mapping, Optional, Sequence
+
+from dotenv import load_dotenv
 
 from app.models import default_style_for_depth
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+load_dotenv(BASE_DIR / ".env", override=False, interpolate=False)
+
+
+def get_database_url() -> str:
+    return os.environ.get("DATABASE_URL", "").strip()
+
+
+def is_postgres_enabled() -> bool:
+    return bool(get_database_url())
+
+
+def _normalize_pg_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        return "postgresql://" + url[len("postgres://"):]
+    return url
 
 
 def is_vercel_env() -> bool:
@@ -31,6 +48,12 @@ def get_data_dir() -> Path:
 
 def get_db_path() -> Path:
     return get_data_dir() / "mindmap.db"
+
+
+def get_db_identity() -> str:
+    if is_postgres_enabled():
+        return f"pg:{get_database_url()}"
+    return f"sqlite:{get_db_path()}"
 
 
 def get_attachments_dir() -> Path:
@@ -51,83 +74,155 @@ def ensure_dirs() -> None:
     get_images_dir().mkdir(parents=True, exist_ok=True)
 
 
+class _DBConn:
+    """PostgreSQL(psycopg)과 SQLite(sqlite3)의 쿼리 플레이스홀더를 통일하는 래퍼."""
+
+    def __init__(self, conn: Any, is_postgres: bool) -> None:
+        self._conn = conn
+        self.is_postgres = is_postgres
+
+    @staticmethod
+    def _adapt_sql(sql: str) -> str:
+        out: list[str] = []
+        in_quote = False
+        i = 0
+        n = len(sql)
+        while i < n:
+            ch = sql[i]
+            if in_quote:
+                out.append(ch)
+                if ch == "'":
+                    if i + 1 < n and sql[i + 1] == "'":
+                        out.append("'")
+                        i += 2
+                        continue
+                    in_quote = False
+            else:
+                if ch == "'":
+                    in_quote = True
+                    out.append(ch)
+                elif ch == "?":
+                    out.append("%s")
+                elif ch == "%":
+                    out.append("%%")
+                else:
+                    out.append(ch)
+            i += 1
+        return "".join(out)
+
+    def execute(self, sql: str, params: Sequence[Any] = ()) -> Any:
+        if self.is_postgres:
+            return self._conn.execute(self._adapt_sql(sql), params if params else None)
+        return self._conn.execute(sql, params)
+
+
 @contextmanager
-def get_conn() -> Iterator[sqlite3.Connection]:
+def get_conn() -> Iterator[_DBConn]:
+    if is_postgres_enabled():
+        import psycopg
+        from psycopg.rows import dict_row
+
+        dsn = _normalize_pg_url(get_database_url())
+        kwargs: dict[str, Any] = {
+            "row_factory": dict_row,
+            "prepare_threshold": None,
+            "connect_timeout": 10,
+        }
+        if "sslmode=" not in dsn.lower():
+            kwargs["sslmode"] = "require"
+
+        raw_conn = psycopg.connect(dsn, **kwargs)
+        wrapped = _DBConn(raw_conn, is_postgres=True)
+        try:
+            yield wrapped
+            raw_conn.commit()
+        except Exception:
+            raw_conn.rollback()
+            raise
+        finally:
+            raw_conn.close()
+        return
+
     ensure_dirs()
-    conn = sqlite3.connect(str(get_db_path()), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
+    raw_conn = sqlite3.connect(str(get_db_path()), check_same_thread=False)
+    raw_conn.row_factory = sqlite3.Row
+    raw_conn.execute("PRAGMA foreign_keys = ON")
+    wrapped = _DBConn(raw_conn, is_postgres=False)
     try:
-        yield conn
-        conn.commit()
+        yield wrapped
+        raw_conn.commit()
     except Exception:
-        conn.rollback()
+        raw_conn.rollback()
         raise
     finally:
-        conn.close()
+        raw_conn.close()
+
+
+_SCHEMA_STATEMENTS = (
+    """
+    CREATE TABLE IF NOT EXISTS maps (
+        id TEXT PRIMARY KEY,
+        title TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS nodes (
+        id TEXT PRIMARY KEY,
+        map_id TEXT NOT NULL,
+        parent_id TEXT,
+        order_index INTEGER NOT NULL DEFAULT 0,
+        text TEXT NOT NULL DEFAULT '',
+        collapsed INTEGER NOT NULL DEFAULT 0,
+        style_json TEXT NOT NULL,
+        inline_images_json TEXT NOT NULL DEFAULT '[]',
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_nodes_map_id ON nodes(map_id)",
+    "CREATE INDEX IF NOT EXISTS idx_nodes_parent_id ON nodes(parent_id)",
+    """
+    CREATE TABLE IF NOT EXISTS attachments (
+        id TEXT PRIMARY KEY,
+        node_id TEXT NOT NULL,
+        map_id TEXT NOT NULL,
+        original_filename TEXT NOT NULL,
+        stored_filename TEXT NOT NULL,
+        mime_type TEXT NOT NULL,
+        size INTEGER NOT NULL,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+        FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_attachments_map_id ON attachments(map_id)",
+    "CREATE INDEX IF NOT EXISTS idx_attachments_node_id ON attachments(node_id)",
+    """
+    CREATE TABLE IF NOT EXISTS invites (
+        token TEXT PRIMARY KEY,
+        map_id TEXT NOT NULL,
+        created_by TEXT NOT NULL,
+        role TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        active INTEGER NOT NULL DEFAULT 1,
+        created_at TEXT NOT NULL,
+        FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
+    )
+    """,
+    "CREATE INDEX IF NOT EXISTS idx_invites_map_id ON invites(map_id)",
+)
 
 
 def init_db() -> None:
     with get_conn() as conn:
-        conn.executescript(
-            """
-            CREATE TABLE IF NOT EXISTS maps (
-                id TEXT PRIMARY KEY,
-                title TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS nodes (
-                id TEXT PRIMARY KEY,
-                map_id TEXT NOT NULL,
-                parent_id TEXT,
-                order_index INTEGER NOT NULL DEFAULT 0,
-                text TEXT NOT NULL DEFAULT '',
-                collapsed INTEGER NOT NULL DEFAULT 0,
-                style_json TEXT NOT NULL,
-                inline_images_json TEXT NOT NULL DEFAULT '[]',
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_nodes_map_id ON nodes(map_id);
-            CREATE INDEX IF NOT EXISTS idx_nodes_parent_id ON nodes(parent_id);
-
-            CREATE TABLE IF NOT EXISTS attachments (
-                id TEXT PRIMARY KEY,
-                node_id TEXT NOT NULL,
-                map_id TEXT NOT NULL,
-                original_filename TEXT NOT NULL,
-                stored_filename TEXT NOT NULL,
-                mime_type TEXT NOT NULL,
-                size INTEGER NOT NULL,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
-                FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_attachments_map_id ON attachments(map_id);
-            CREATE INDEX IF NOT EXISTS idx_attachments_node_id ON attachments(node_id);
-
-            CREATE TABLE IF NOT EXISTS invites (
-                token TEXT PRIMARY KEY,
-                map_id TEXT NOT NULL,
-                created_by TEXT NOT NULL,
-                role TEXT NOT NULL,
-                label TEXT NOT NULL DEFAULT '',
-                active INTEGER NOT NULL DEFAULT 1,
-                created_at TEXT NOT NULL,
-                FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
-            );
-
-            CREATE INDEX IF NOT EXISTS idx_invites_map_id ON invites(map_id);
-            """
-        )
+        for stmt in _SCHEMA_STATEMENTS:
+            conn.execute(stmt)
 
 
-def compute_node_depth(conn: sqlite3.Connection, map_id: str, parent_id: Optional[str]) -> int:
+def compute_node_depth(conn: _DBConn, map_id: str, parent_id: Optional[str]) -> int:
     if not parent_id:
         return 1
     depth = 1
@@ -146,7 +241,7 @@ def compute_node_depth(conn: sqlite3.Connection, map_id: str, parent_id: Optiona
     return depth
 
 
-def row_to_attachment(row: sqlite3.Row) -> dict:
+def row_to_attachment(row: Mapping[str, Any]) -> dict:
     return {
         "id": row["id"],
         "node_id": row["node_id"],
@@ -158,7 +253,7 @@ def row_to_attachment(row: sqlite3.Row) -> dict:
     }
 
 
-def row_to_node(row: sqlite3.Row, attachments: Optional[list[dict]] = None) -> dict:
+def row_to_node(row: Mapping[str, Any], attachments: Optional[list[dict]] = None) -> dict:
     return {
         "id": row["id"],
         "map_id": row["map_id"],
@@ -395,7 +490,7 @@ def update_node(node_id: str, patch: dict) -> Optional[dict]:
 
 
 def _get_ordered_children(
-    conn: sqlite3.Connection, map_id: str, parent_id: Optional[str]
+    conn: _DBConn, map_id: str, parent_id: Optional[str]
 ) -> list[str]:
     if parent_id is None:
         rows = conn.execute(
@@ -410,7 +505,7 @@ def _get_ordered_children(
     return [r["id"] for r in rows]
 
 
-def _rewrite_sibling_order(conn: sqlite3.Connection, ordered_ids: list[str]) -> None:
+def _rewrite_sibling_order(conn: _DBConn, ordered_ids: list[str]) -> None:
     for idx, nid in enumerate(ordered_ids):
         conn.execute("UPDATE nodes SET order_index = ? WHERE id = ?", (idx, nid))
 
@@ -574,7 +669,7 @@ def batch_update_collapse(items: list[dict]) -> list[str]:
     return list(map_ids)
 
 
-def _collect_subtree_ids(conn: sqlite3.Connection, root_ids: list[str]) -> list[str]:
+def _collect_subtree_ids(conn: _DBConn, root_ids: list[str]) -> list[str]:
     to_delete: list[str] = []
     seen: set[str] = set()
     queue = list(root_ids)
@@ -770,7 +865,7 @@ def create_invite(map_id: str, created_by: str, role: str, label: str = "") -> O
         return _row_to_invite(row)
 
 
-def _row_to_invite(row: sqlite3.Row) -> dict:
+def _row_to_invite(row: Mapping[str, Any]) -> dict:
     return {
         "token": row["token"],
         "map_id": row["map_id"],
