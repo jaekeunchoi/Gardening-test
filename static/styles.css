@@ -583,12 +583,24 @@ html, body {
   padding: 0;
   transform: translate(-50%, -50%);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.15);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s, transform 0.12s, background 0.12s;
 }
 
 .collapse-badge.is-collapsed {
+  opacity: 1;
+  pointer-events: auto;
   background: #e0ecff;
   border-color: #1d4ed8;
   color: #1e3a8a;
+}
+
+.node-wrap:hover .collapse-badge,
+.node-wrap.selected .collapse-badge,
+.collapse-badge:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
 }
 
 .collapse-badge:hover {
@@ -668,6 +680,117 @@ html, body {
 .marquee-box.crossing-mode {
   border: 1.5px dashed #16a34a;
   background: rgba(22, 163, 74, 0.10);
+}
+
+/* 노드 좌클릭 드래그 이동 & 4방향(상/하/좌/우) 드롭 표시 */
+body.dragging-node {
+  cursor: grabbing !important;
+}
+
+body.dragging-node .style-toolbar,
+body.dragging-node .att-tooltip {
+  pointer-events: none;
+}
+
+.node-wrap.dragging {
+  opacity: 0.42;
+}
+
+.drop-compass {
+  position: fixed;
+  pointer-events: none;
+  z-index: 45;
+  border: 2px dashed #2563eb;
+  border-radius: 10px;
+  background: rgba(37, 99, 235, 0.06);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.12);
+}
+
+.drop-zone {
+  position: absolute;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1.5px solid #2563eb;
+  background: rgba(255, 255, 255, 0.97);
+  color: #1d4ed8;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.16);
+  transition: background 0.1s, color 0.1s, transform 0.1s;
+}
+
+.drop-zone-top {
+  left: 50%;
+  bottom: calc(100% + 4px);
+  transform: translateX(-50%);
+}
+
+.drop-zone-bottom {
+  left: 50%;
+  top: calc(100% + 4px);
+  transform: translateX(-50%);
+}
+
+.drop-zone-left {
+  right: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.drop-zone-right {
+  left: calc(100% + 4px);
+  top: 50%;
+  transform: translateY(-50%);
+}
+
+.drop-zone.active {
+  background: #2563eb;
+  border-color: #1e40af;
+  color: #ffffff;
+  box-shadow: 0 4px 14px rgba(37, 99, 235, 0.45);
+}
+
+.drop-zone-top.active,
+.drop-zone-bottom.active {
+  transform: translateX(-50%) scale(1.12);
+}
+
+.drop-zone-left.active,
+.drop-zone-right.active {
+  transform: translateY(-50%) scale(1.12);
+}
+
+.drag-ghost {
+  position: fixed;
+  pointer-events: none;
+  z-index: 55;
+  background: rgba(255, 255, 255, 0.96);
+  border: 1.5px solid #2563eb;
+  border-radius: 8px;
+  padding: 5px 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.2);
+  max-width: 240px;
+}
+
+.drag-ghost-title {
+  font-size: 12px;
+  font-weight: 700;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drag-ghost-hint {
+  font-size: 11px;
+  color: #2563eb;
+  margin-top: 2px;
+  white-space: nowrap;
 }
 
 /* 크기 조절 가능한 첨부파일 뷰어 (요구사항 #16) */

@@ -8,6 +8,7 @@ ShapeType = Literal["double-rounded", "rounded", "rect", "pill", "hexagon", "non
 BorderStyleType = Literal["solid", "double", "dashed", "none"]
 FontWeightType = Literal["normal", "bold"]
 InviteRoleType = Literal["editor", "viewer"]
+MoveDirectionType = Literal["top", "bottom", "left", "right"]
 
 
 class NodeStyle(BaseModel):
@@ -146,6 +147,11 @@ class BatchCollapseUpdate(BaseModel):
 
 class BatchDeleteRequest(BaseModel):
     node_ids: list[str]
+
+
+class NodeMoveRequest(BaseModel):
+    target_id: str
+    direction: MoveDirectionType
 
 
 class MapCreate(BaseModel):

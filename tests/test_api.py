@@ -250,3 +250,94 @@ def test_export_and_import_map_json(client: TestClient):
     assert old_ids.isdisjoint(new_ids)
     assert sum(1 for n in new_map["nodes"] if n["parent_id"] is None) == 1
 
+
+def test_move_node_directions_and_cycle_guard(client: TestClient):
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+
+    def get_by_text():
+        nodes = client.get(f"/api/maps/{map_id}").json()["nodes"]
+        return {n["text"]: n for n in nodes}, nodes
+
+    by_text, _ = get_by_text()
+    root = by_text["텃밭농사"]
+    year = by_text["2025년"]
+    april = by_text["4월"]
+    june = by_text["6월"]
+    n412 = by_text["4/12"]
+    n419 = by_text["4/19"]
+    n420 = by_text["4/20"]
+    germinate = by_text["상추 발아 상태 확인"]
+
+    # 1. 수직 형제 순서 변경: 4/19를 4/12 위(top)로 이동
+    res = client.post(f"/api/nodes/{n419['id']}/move", json={"target_id": n412["id"], "direction": "top"})
+    assert res.status_code == 200
+    _, nodes = get_by_text()
+    april_children = [n["text"] for n in nodes if n["parent_id"] == april["id"]]
+    assert april_children.index("4/19") < april_children.index("4/12")
+
+    # 다시 4/12 아래(bottom)로 이동
+    res = client.post(f"/api/nodes/{n419['id']}/move", json={"target_id": n412["id"], "direction": "bottom"})
+    assert res.status_code == 200
+    _, nodes = get_by_text()
+    april_children = [n["text"] for n in nodes if n["parent_id"] == april["id"]]
+    assert april_children.index("4/19") == april_children.index("4/12") + 1
+
+    # 2. 수직 노드 오른쪽(right) -> 하위로 이동
+    res = client.post(f"/api/nodes/{n419['id']}/move", json={"target_id": n412["id"], "direction": "right"})
+    assert res.status_code == 200
+    by_text, _ = get_by_text()
+    assert by_text["4/19"]["parent_id"] == n412["id"]
+
+    # 3. 접힌 3단계(6월) 아래(bottom)로 이동 -> 6월 자식이 되고 자동 펼침
+    assert june["collapsed"] is True
+    res = client.post(f"/api/nodes/{n419['id']}/move", json={"target_id": june["id"], "direction": "bottom"})
+    assert res.status_code == 200
+    by_text, _ = get_by_text()
+    assert by_text["4/19"]["parent_id"] == june["id"]
+    assert by_text["6월"]["collapsed"] is False
+
+    # 4. 수평 타임라인(3단계) 순서 변경: 6월을 4월 왼쪽(left) / 오른쪽(right)으로 이동
+    res = client.post(f"/api/nodes/{june['id']}/move", json={"target_id": april["id"], "direction": "left"})
+    assert res.status_code == 200
+    _, nodes = get_by_text()
+    l3 = [n["text"] for n in nodes if n["parent_id"] == year["id"]]
+    assert l3.index("6월") < l3.index("4월")
+
+    res = client.post(f"/api/nodes/{june['id']}/move", json={"target_id": april["id"], "direction": "right"})
+    assert res.status_code == 200
+    _, nodes = get_by_text()
+    l3 = [n["text"] for n in nodes if n["parent_id"] == year["id"]]
+    assert l3.index("6월") == l3.index("4월") + 1
+
+    # 5. wrap_parent(4단계 노드 왼쪽): 자식이 자신의 부모(4/12)를 감싸며 순환 없이 부모-자식 교체
+    res = client.post(f"/api/nodes/{germinate['id']}/move", json={"target_id": n412["id"], "direction": "left"})
+    assert res.status_code == 200
+    by_text, _ = get_by_text()
+    assert by_text["상추 발아 상태 확인"]["parent_id"] == april["id"]
+    assert by_text["4/12"]["parent_id"] == germinate["id"]
+
+    # 6. 루트(1단계)의 오른쪽(right)으로 이동 -> 2단계 자식으로 이동
+    res = client.post(f"/api/nodes/{n420['id']}/move", json={"target_id": root["id"], "direction": "right"})
+    assert res.status_code == 200
+    by_text, _ = get_by_text()
+    assert by_text["4/20"]["parent_id"] == root["id"]
+
+    # 7. 가드 검증: 루트 이동, 자기 자신, 자기 하위, 루트 바깥쪽(left/top), 뷰어 권한
+    assert client.post(f"/api/nodes/{root['id']}/move", json={"target_id": year["id"], "direction": "bottom"}).status_code == 400
+    assert client.post(f"/api/nodes/{april['id']}/move", json={"target_id": april["id"], "direction": "right"}).status_code == 400
+    assert client.post(f"/api/nodes/{germinate['id']}/move", json={"target_id": n412["id"], "direction": "right"}).status_code == 400
+    assert client.post(f"/api/nodes/{n420['id']}/move", json={"target_id": root["id"], "direction": "left"}).status_code == 400
+    assert client.post(f"/api/nodes/{n420['id']}/move", json={"target_id": root["id"], "direction": "top"}).status_code == 400
+
+    inv_viewer = client.post(
+        f"/api/maps/{map_id}/invites",
+        json={"created_by": "관리자", "role": "viewer", "label": "뷰어"},
+    ).json()["invite"]
+    denied = client.post(
+        f"/api/nodes/{n420['id']}/move",
+        headers={"X-Invite-Token": inv_viewer["token"]},
+        json={"target_id": april["id"], "direction": "bottom"},
+    )
+    assert denied.status_code == 403
+
+

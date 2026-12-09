@@ -394,6 +394,137 @@ def update_node(node_id: str, patch: dict) -> Optional[dict]:
         return row_to_node(updated, [row_to_attachment(a) for a in att_rows])
 
 
+def _get_ordered_children(
+    conn: sqlite3.Connection, map_id: str, parent_id: Optional[str]
+) -> list[str]:
+    if parent_id is None:
+        rows = conn.execute(
+            "SELECT id FROM nodes WHERE map_id = ? AND parent_id IS NULL ORDER BY order_index ASC, created_at ASC",
+            (map_id,),
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT id FROM nodes WHERE map_id = ? AND parent_id = ? ORDER BY order_index ASC, created_at ASC",
+            (map_id, parent_id),
+        ).fetchall()
+    return [r["id"] for r in rows]
+
+
+def _rewrite_sibling_order(conn: sqlite3.Connection, ordered_ids: list[str]) -> None:
+    for idx, nid in enumerate(ordered_ids):
+        conn.execute("UPDATE nodes SET order_index = ? WHERE id = ?", (idx, nid))
+
+
+def move_node(node_id: str, target_id: str, direction: str) -> dict:
+    """노드를 대상 노드의 상/하/좌/우 위치로 이동한다."""
+    now = utc_now()
+    with get_conn() as conn:
+        node = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        target = conn.execute("SELECT * FROM nodes WHERE id = ?", (target_id,)).fetchone()
+        if node is None or target is None:
+            raise ValueError("이동할 노드 또는 대상 노드를 찾을 수 없습니다.")
+        if node["map_id"] != target["map_id"]:
+            raise ValueError("서로 다른 마인드맵 간에는 이동할 수 없습니다.")
+        if node_id == target_id:
+            raise ValueError("자기 자신의 위치로는 이동할 수 없습니다.")
+        if node["parent_id"] is None:
+            raise ValueError("최상위 루트 노드는 이동할 수 없습니다.")
+
+        subtree_ids = set(_collect_subtree_ids(conn, [node_id]))
+        if target_id in subtree_ids:
+            raise ValueError("자신의 하위 노드 위치로는 이동할 수 없습니다.")
+
+        map_id = node["map_id"]
+        old_parent_id = node["parent_id"]
+        target_depth = compute_node_depth(conn, map_id, target["parent_id"])
+
+        if target_depth == 1:
+            if direction in ("right", "bottom"):
+                op = "child"
+            else:
+                raise ValueError("최상위 루트 노드의 바깥쪽으로는 이동할 수 없습니다.")
+        elif target_depth == 3:
+            op_map = {
+                "left": "before",
+                "right": "after",
+                "bottom": "child",
+                "top": "wrap_parent",
+            }
+            op = op_map[direction]
+        else:
+            op_map = {
+                "top": "before",
+                "bottom": "after",
+                "right": "child",
+                "left": "wrap_parent",
+            }
+            op = op_map[direction]
+
+        if op in ("before", "after"):
+            new_parent_id = target["parent_id"]
+            siblings = [
+                nid for nid in _get_ordered_children(conn, map_id, new_parent_id) if nid != node_id
+            ]
+            target_idx = siblings.index(target_id)
+            siblings.insert(target_idx if op == "before" else target_idx + 1, node_id)
+            conn.execute(
+                "UPDATE nodes SET parent_id = ?, updated_at = ? WHERE id = ?",
+                (new_parent_id, now, node_id),
+            )
+            _rewrite_sibling_order(conn, siblings)
+            if old_parent_id != new_parent_id:
+                _rewrite_sibling_order(conn, _get_ordered_children(conn, map_id, old_parent_id))
+        elif op == "child":
+            children = [
+                nid for nid in _get_ordered_children(conn, map_id, target_id) if nid != node_id
+            ]
+            children.append(node_id)
+            conn.execute(
+                "UPDATE nodes SET parent_id = ?, updated_at = ? WHERE id = ?",
+                (target_id, now, node_id),
+            )
+            conn.execute(
+                "UPDATE nodes SET collapsed = 0, updated_at = ? WHERE id = ?",
+                (now, target_id),
+            )
+            _rewrite_sibling_order(conn, children)
+            if old_parent_id != target_id:
+                _rewrite_sibling_order(conn, _get_ordered_children(conn, map_id, old_parent_id))
+        else:
+            target_parent = target["parent_id"]
+            parent_siblings = [
+                nid for nid in _get_ordered_children(conn, map_id, target_parent) if nid != node_id
+            ]
+            target_idx = parent_siblings.index(target_id)
+            parent_siblings[target_idx] = node_id
+
+            node_children = [
+                nid for nid in _get_ordered_children(conn, map_id, node_id) if nid != target_id
+            ]
+            node_children.append(target_id)
+
+            conn.execute(
+                "UPDATE nodes SET parent_id = ?, collapsed = 0, updated_at = ? WHERE id = ?",
+                (target_parent, now, node_id),
+            )
+            conn.execute(
+                "UPDATE nodes SET parent_id = ?, updated_at = ? WHERE id = ?",
+                (node_id, now, target_id),
+            )
+            _rewrite_sibling_order(conn, parent_siblings)
+            _rewrite_sibling_order(conn, node_children)
+            if old_parent_id != target_parent and old_parent_id != node_id:
+                _rewrite_sibling_order(conn, _get_ordered_children(conn, map_id, old_parent_id))
+
+        conn.execute("UPDATE maps SET updated_at = ? WHERE id = ?", (now, map_id))
+        updated = conn.execute("SELECT * FROM nodes WHERE id = ?", (node_id,)).fetchone()
+        att_rows = conn.execute(
+            "SELECT * FROM attachments WHERE node_id = ? ORDER BY created_at ASC",
+            (node_id,),
+        ).fetchall()
+        return row_to_node(updated, [row_to_attachment(a) for a in att_rows])
+
+
 def batch_update_style(node_ids: list[str], style_patch: dict) -> list[dict]:
     if not node_ids:
         return []

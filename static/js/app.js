@@ -3,11 +3,11 @@
  */
 
 import { computeLayout } from "./layout.js";
-import { renderMindmap } from "./renderer.js";
+import { renderMindmap } from "./renderer.js?v=7";
 import { initStyleBar } from "./stylebar.js";
 import { initAttachmentManager } from "./attachments.js";
 import { initCollabManager } from "./collab.js";
-import { initInteractions } from "./interactions.js";
+import { initInteractions } from "./interactions.js?v=7";
 
 const clientId = Math.random().toString(36).slice(2, 10);
 const urlParams = new URLSearchParams(location.search);
@@ -33,6 +33,8 @@ const worldEl = document.getElementById("world");
 const svgEl = document.getElementById("connectors-svg");
 const nodesLayerEl = document.getElementById("nodes-layer");
 const marqueeEl = document.getElementById("marquee-box");
+const dropCompassEl = document.getElementById("drop-compass");
+const dragGhostEl = document.getElementById("drag-ghost");
 const measureEl = document.getElementById("text-measure");
 const zoomLabelEl = document.getElementById("zoom-label");
 const mapSelector = document.getElementById("map-selector");
@@ -104,6 +106,12 @@ const api = {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
+    }),
+  moveNode: (nodeId, targetId, direction) =>
+    req(`/api/nodes/${nodeId}/move`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_id: targetId, direction }),
     }),
   batchStyle: (nodeIds, stylePatch) =>
     req("/api/nodes/batch-style", {
@@ -211,6 +219,8 @@ const interactions = initInteractions({
   viewportEl,
   worldEl,
   marqueeEl,
+  dropCompassEl,
+  dragGhostEl,
   measureEl,
   zoomLabelEl,
   getState: () => state,
@@ -241,6 +251,19 @@ const interactions = initInteractions({
     stepCollapse,
     commitNodeEdit,
     pasteImagesToNode,
+    moveNode: async (nodeId, targetId, direction) => {
+      if (isReadOnly()) {
+        showToast("읽기 전용(뷰어) 권한입니다.");
+        return;
+      }
+      try {
+        await api.moveNode(nodeId, targetId, direction);
+        state.selectedIds = new Set([nodeId]);
+        await reloadMap(false);
+      } catch (err) {
+        showToast(err.message);
+      }
+    },
     notifyNoSelectionForPaste: () => {
       showToast("사진을 넣을 글상자를 먼저 클릭해 선택해 주세요.");
     },
@@ -277,6 +300,9 @@ function render() {
         render();
         if (!state.editingNodeId) {
           viewportEl.focus({ preventScroll: true });
+          if (!e.ctrlKey && !e.metaKey && !e.shiftKey && !isReadOnly() && !e.target?.closest(".node-editor")) {
+            interactions.startNodeDrag(nodeId, e);
+          }
         }
       },
       onNodeDoubleClick: (nodeId) => {

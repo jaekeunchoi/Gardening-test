@@ -36,6 +36,7 @@ from app.models import (
     InviteUpdate,
     MapCreate,
     NodeCreate,
+    NodeMoveRequest,
     NodeUpdate,
 )
 from app.seed import ensure_seed_data
@@ -315,6 +316,29 @@ async def api_update_node(
         exclude_client=x_client_id,
     )
     return {"node": updated}
+
+
+@app.post("/api/nodes/{node_id}/move")
+async def api_move_node(
+    node_id: str,
+    payload: NodeMoveRequest,
+    x_invite_token: Optional[str] = Header(default=None),
+    x_client_id: Optional[str] = Header(default=None),
+) -> dict:
+    existing = db.get_node(node_id)
+    if existing is None:
+        raise HTTPException(status_code=404, detail="노드를 찾을 수 없습니다.")
+    require_write_permission(existing["map_id"], x_invite_token)
+    try:
+        moved = db.move_node(node_id, payload.target_id, payload.direction)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await manager.broadcast(
+        existing["map_id"],
+        {"type": "sync", "reason": "node_moved", "node_id": node_id},
+        exclude_client=x_client_id,
+    )
+    return {"node": moved}
 
 
 @app.post("/api/nodes/batch-style")

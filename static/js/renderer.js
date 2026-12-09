@@ -133,10 +133,14 @@ export function renderMindmap({
       const badge = document.createElement("button");
       badge.type = "button";
       badge.className = `collapse-badge${node.collapsed ? " is-collapsed" : ""}`;
-      badge.textContent = String(children.length);
+      badge.textContent = node.collapsed ? String(children.length) : "−";
+      const badgeLabel = node.collapsed
+        ? `하위 ${children.length}개 펼치기`
+        : `하위 ${children.length}개 접기`;
+      badge.setAttribute("aria-label", badgeLabel);
       badge.title = node.collapsed
-        ? `하위 ${children.length}개 펼치기 (클릭 또는 Alt+↓)`
-        : `하위 ${children.length}개 접기 (클릭 또는 Alt+↑)`;
+        ? `${badgeLabel} (클릭 또는 Alt+↓)`
+        : `${badgeLabel} (클릭 또는 Alt+↑)`;
       badge.style.left = "16px";
       badge.style.top = `${pos.boxHeight}px`;
       badge.addEventListener("mousedown", (e) => {
