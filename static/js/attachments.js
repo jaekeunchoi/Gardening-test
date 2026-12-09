@@ -329,13 +329,53 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
     inlineImageInput.click();
   }
 
+  async function compressImageIfNeeded(file) {
+    if (!file || !file.type?.startsWith("image/")) return file;
+    if (file.type === "image/gif" || file.type === "image/svg+xml") return file;
+    if (file.size <= 1.2 * 1024 * 1024) return file;
+
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await new Promise((resolve, reject) => {
+        const el = new Image();
+        el.onload = () => resolve(el);
+        el.onerror = reject;
+        el.src = url;
+      });
+      const maxSide = 1600;
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      if (!w || !h) return file;
+      const ratio = Math.min(1, maxSide / Math.max(w, h));
+      const targetW = Math.max(1, Math.round(w * ratio));
+      const targetH = Math.max(1, Math.round(h * ratio));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = targetW;
+      canvas.height = targetH;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+      ctx.drawImage(img, 0, 0, targetW, targetH);
+
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.84));
+      if (!blob || blob.size >= file.size) return file;
+      const baseName = (file.name || "photo").replace(/\.[^.]+$/, "");
+      return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });
+    } catch {
+      return file;
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  }
+
   async function uploadInlineImagesToNode(nodeId, files) {
     if (isReadOnly()) {
       showToast("읽기 전용(뷰어) 권한입니다.");
       return;
     }
     for (const file of files) {
-      await api.uploadInlineImage(nodeId, file);
+      const compressed = await compressImageIfNeeded(file);
+      await api.uploadInlineImage(nodeId, compressed);
     }
     showToast(`글상자 하단에 사진 ${files.length}개를 추가했습니다.`);
     await onRefresh();
@@ -392,6 +432,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
     requestInlineImage,
     uploadFilesToNode,
     uploadInlineImagesToNode,
+    compressImageIfNeeded,
     startInlineImageResize,
   };
 }

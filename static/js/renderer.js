@@ -92,6 +92,10 @@ export function renderMindmap({
       { passive: true }
     );
     box.addEventListener("touchend", (e) => {
+      if (document.body.classList.contains("dragging-node")) {
+        touchStartPt = null;
+        return;
+      }
       if (!touchStartPt || e.changedTouches.length !== 1) return;
       const t = e.changedTouches[0];
       const moved = Math.hypot(t.clientX - touchStartPt.x, t.clientY - touchStartPt.y);

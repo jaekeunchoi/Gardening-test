@@ -343,3 +343,68 @@ def test_move_node_directions_and_cycle_guard(client: TestClient):
     assert denied.status_code == 403
 
 
+def test_stored_files_db_persistence_and_cascade_delete(client: TestClient):
+    from app import database as db
+
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+    nodes = client.get(f"/api/maps/{map_id}").json()["nodes"]
+    april = next(n for n in nodes if n["text"] == "4월")
+
+    child = client.post(
+        f"/api/maps/{map_id}/nodes",
+        json={"parent_id": april["id"], "text": "DB파일테스트"},
+    ).json()["node"]
+
+    # 첨부파일 업로드 후 디스크 캐시를 지워도 DB에서 서빙 & 로컬 실행용 구체화 확인
+    up_att = client.post(
+        f"/api/nodes/{child['id']}/attachments",
+        files={"file": ("계획.xlsx", b"excel-bytes-123", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+    )
+    assert up_att.status_code == 200
+    att = up_att.json()["attachment"]
+    att_record = db.get_attachment_record(att["id"])
+    assert att_record is not None
+    assert db.stored_file_exists(att_record["stored_filename"]) is True
+
+    disk_att = db.get_attachments_dir() / att_record["stored_filename"]
+    if disk_att.exists():
+        disk_att.unlink()
+
+    got_att = client.get(f"/api/attachments/{att['id']}/file")
+    assert got_att.status_code == 200
+    assert got_att.content == b"excel-bytes-123"
+
+    with patch("app.main.is_local_client", return_value=True), patch("app.main.sys.platform", "win32"), patch.object(
+        os, "startfile", create=True
+    ) as mock_startfile:
+        native_res = client.post(f"/api/attachments/{att['id']}/open-native")
+        assert native_res.status_code == 200
+        assert native_res.json()["opened_native"] is True
+        assert disk_att.exists() is True
+        mock_startfile.assert_called_once()
+
+    # 인라인 이미지 업로드 후 디스크 캐시 삭제해도 DB에서 서빙 확인
+    up_img = client.post(
+        f"/api/nodes/{child['id']}/inline-images",
+        files={"file": ("photo.png", b"\x89PNG\r\n\x1a\nimg", "image/png")},
+    )
+    assert up_img.status_code == 200
+    img = up_img.json()["image"]
+    assert db.stored_file_exists(img["filename"]) is True
+
+    disk_img = db.get_images_dir() / img["filename"]
+    if disk_img.exists():
+        disk_img.unlink()
+
+    got_img = client.get(img["url"])
+    assert got_img.status_code == 200
+    assert got_img.content == b"\x89PNG\r\n\x1a\nimg"
+
+    # 부모 노드 삭제 시 stored_files 연쇄 삭제 확인
+    del_node = client.delete(f"/api/nodes/{child['id']}")
+    assert del_node.status_code == 200
+    assert db.stored_file_exists(att_record["stored_filename"]) is False
+    assert db.stored_file_exists(img["filename"]) is False
+
+
+

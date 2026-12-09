@@ -3,7 +3,7 @@
  * (요구사항 #5, #8, #9, #10, #13, #14, #15, #19, #20)
  */
 
-import { applyBoxStyle } from "./renderer.js?v=7";
+import { applyBoxStyle } from "./renderer.js?v=8";
 import { getPaddingForNode, measureTextMetrics, wrapTextByChars } from "./layout.js";
 
 export function initInteractions({
@@ -158,12 +158,106 @@ export function initInteractions({
       startX: downEvent.clientX,
       startY: downEvent.clientY,
       dragging: false,
+      isTouch: false,
       forbiddenIds,
       targetId: null,
       targetRect: null,
       targetDepth: 4,
       direction: null,
     };
+  }
+
+  function activateNodeDrag() {
+    if (!dragState) return;
+    dragState.dragging = true;
+    document.body.classList.add("dragging-node");
+    const wrap = document.querySelector(`#nodes-layer .node-wrap[data-node-id="${dragState.nodeId}"]`);
+    if (wrap) wrap.classList.add("dragging");
+    if (dragGhostEl) {
+      dragGhostEl.innerHTML = `<div class="drag-ghost-title"></div><div class="drag-ghost-hint">이동할 노드 위에 올리세요</div>`;
+      dragGhostEl.querySelector(".drag-ghost-title").textContent = dragState.nodeText;
+      dragGhostEl.classList.remove("hidden");
+    }
+  }
+
+  function updateDragPointer(clientX, clientY) {
+    if (!dragState || !dragState.dragging) return;
+    const isTouch = Boolean(dragState.isTouch);
+    const zonePad = isTouch ? 10 : 4;
+    const haloPad = isTouch ? 58 : 44;
+
+    if (dragGhostEl) {
+      if (isTouch) {
+        const left = Math.max(8, Math.min(window.innerWidth - 180, clientX - 70));
+        const top = Math.max(52, clientY - 64);
+        dragGhostEl.style.left = `${left}px`;
+        dragGhostEl.style.top = `${top}px`;
+      } else {
+        dragGhostEl.style.left = `${clientX + 14}px`;
+        dragGhostEl.style.top = `${clientY + 14}px`;
+      }
+    }
+
+    const state = getState();
+    // 1. 현재 대상의 4방향 드롭 존 히트 테스트 우선
+    if (dragState.targetId && dropCompassEl && !dropCompassEl.classList.contains("hidden")) {
+      let matchedZone = null;
+      for (const z of dropCompassEl.querySelectorAll(".drop-zone")) {
+        if (z.classList.contains("hidden")) continue;
+        if (isPointInRect(clientX, clientY, z.getBoundingClientRect(), zonePad)) {
+          matchedZone = z;
+          break;
+        }
+      }
+      if (matchedZone) {
+        const dir = matchedZone.dataset.dropDir;
+        clearDropZoneActive();
+        matchedZone.classList.add("active");
+        dragState.direction = dir;
+        const targetNode = state.layout?.byId?.get(dragState.targetId);
+        setGhostHint(getDropHintText(targetNode, dragState.targetDepth, dir));
+        return;
+      }
+    }
+
+    // 2. 다른 노드 박스 위 호버 확인
+    let hitTargetId = null;
+    let hitBox = null;
+    for (const wrap of document.querySelectorAll("#nodes-layer .node-wrap")) {
+      const nid = wrap.dataset.nodeId;
+      if (!nid || dragState.forbiddenIds.has(nid)) continue;
+      const box = wrap.querySelector(".node-box");
+      if (!box) continue;
+      if (isPointInRect(clientX, clientY, box.getBoundingClientRect(), 3)) {
+        hitTargetId = nid;
+        hitBox = box;
+        break;
+      }
+    }
+
+    if (hitTargetId && hitBox) {
+      if (dragState.targetId !== hitTargetId) {
+        positionDropCompass(hitTargetId, hitBox);
+      } else {
+        clearDropZoneActive();
+        dragState.direction = null;
+        setGhostHint(dragState.targetDepth === 1 ? "▶ 우 표시 위에 놓기" : "상·하·좌·우 표시 위에 놓기");
+      }
+      return;
+    }
+
+    // 3. 대상 주변 브리지 영역 내에서는 4방향 표시 유지
+    if (dragState.targetId && dragState.targetRect && isPointInRect(clientX, clientY, dragState.targetRect, haloPad)) {
+      clearDropZoneActive();
+      dragState.direction = null;
+      setGhostHint(dragState.targetDepth === 1 ? "▶ 우 표시 위에 놓기" : "상·하·좌·우 표시 위에 놓기");
+    } else {
+      hideDropCompass();
+      dragState.targetId = null;
+      dragState.targetRect = null;
+      dragState.direction = null;
+      setGhostHint("이동할 노드 위에 올리세요");
+    }
   }
 
   function isPointInRect(x, y, rect, pad = 0) {
@@ -231,87 +325,14 @@ export function initInteractions({
   });
 
   window.addEventListener("mousemove", (e) => {
-    if (dragState) {
+    if (dragState && !dragState.isTouch) {
       const dx = e.clientX - dragState.startX;
       const dy = e.clientY - dragState.startY;
       if (!dragState.dragging && Math.hypot(dx, dy) > 6) {
-        dragState.dragging = true;
-        document.body.classList.add("dragging-node");
-        const wrap = document.querySelector(`#nodes-layer .node-wrap[data-node-id="${dragState.nodeId}"]`);
-        if (wrap) wrap.classList.add("dragging");
-        if (dragGhostEl) {
-          dragGhostEl.innerHTML = `<div class="drag-ghost-title"></div><div class="drag-ghost-hint">이동할 노드 위에 올리세요</div>`;
-          dragGhostEl.querySelector(".drag-ghost-title").textContent = dragState.nodeText;
-          dragGhostEl.classList.remove("hidden");
-        }
+        activateNodeDrag();
       }
       if (!dragState.dragging) return;
-
-      if (dragGhostEl) {
-        dragGhostEl.style.left = `${e.clientX + 14}px`;
-        dragGhostEl.style.top = `${e.clientY + 14}px`;
-      }
-
-      const state = getState();
-      // 1. 현재 대상의 4방향 드롭 존 히트 테스트 우선
-      if (dragState.targetId && dropCompassEl && !dropCompassEl.classList.contains("hidden")) {
-        let matchedZone = null;
-        for (const z of dropCompassEl.querySelectorAll(".drop-zone")) {
-          if (z.classList.contains("hidden")) continue;
-          if (isPointInRect(e.clientX, e.clientY, z.getBoundingClientRect(), 4)) {
-            matchedZone = z;
-            break;
-          }
-        }
-        if (matchedZone) {
-          const dir = matchedZone.dataset.dropDir;
-          clearDropZoneActive();
-          matchedZone.classList.add("active");
-          dragState.direction = dir;
-          const targetNode = state.layout?.byId?.get(dragState.targetId);
-          setGhostHint(getDropHintText(targetNode, dragState.targetDepth, dir));
-          return;
-        }
-      }
-
-      // 2. 다른 노드 박스 위 호버 확인
-      let hitTargetId = null;
-      let hitBox = null;
-      for (const wrap of document.querySelectorAll("#nodes-layer .node-wrap")) {
-        const nid = wrap.dataset.nodeId;
-        if (!nid || dragState.forbiddenIds.has(nid)) continue;
-        const box = wrap.querySelector(".node-box");
-        if (!box) continue;
-        if (isPointInRect(e.clientX, e.clientY, box.getBoundingClientRect(), 3)) {
-          hitTargetId = nid;
-          hitBox = box;
-          break;
-        }
-      }
-
-      if (hitTargetId && hitBox) {
-        if (dragState.targetId !== hitTargetId) {
-          positionDropCompass(hitTargetId, hitBox);
-        } else {
-          clearDropZoneActive();
-          dragState.direction = null;
-          setGhostHint(dragState.targetDepth === 1 ? "▶ 우 표시 위에 놓기" : "상·하·좌·우 표시 위에 놓기");
-        }
-        return;
-      }
-
-      // 3. 대상 주변 44px 브리지 영역 내에서는 4방향 표시 유지
-      if (dragState.targetId && dragState.targetRect && isPointInRect(e.clientX, e.clientY, dragState.targetRect, 44)) {
-        clearDropZoneActive();
-        dragState.direction = null;
-        setGhostHint(dragState.targetDepth === 1 ? "▶ 우 표시 위에 놓기" : "상·하·좌·우 표시 위에 놓기");
-      } else {
-        hideDropCompass();
-        dragState.targetId = null;
-        dragState.targetRect = null;
-        dragState.direction = null;
-        setGhostHint("이동할 노드 위에 올리세요");
-      }
+      updateDragPointer(e.clientX, e.clientY);
       return;
     }
 
@@ -415,10 +436,18 @@ export function initInteractions({
     actions.fitToScreen();
   });
 
-  // 스마트폰/터치 한 손가락 이동 + 두 손가락 핀치 줌 + 빈 바탕 더블탭
+  // 스마트폰/터치 한 손가락 이동 + 두 손가락 핀치 줌 + 빈 바탕 더블탭 + 길게 눌러 노드 이동
   let touchPan = null;
   let touchPinch = null;
   let lastBlankTapAt = 0;
+  let pendingTouchDrag = null;
+
+  function clearPendingTouchDrag() {
+    if (pendingTouchDrag) {
+      clearTimeout(pendingTouchDrag.timerId);
+      pendingTouchDrag = null;
+    }
+  }
 
   function getTouchDistAndCenter(t1, t2) {
     const dx = t2.clientX - t1.clientX;
@@ -440,8 +469,10 @@ export function initInteractions({
         return;
       }
 
-      if (e.touches.length === 2) {
+      if (e.touches.length >= 2) {
         e.preventDefault();
+        clearPendingTouchDrag();
+        if (dragState?.isTouch) cancelNodeDrag();
         touchPan = null;
         const { dist, cx, cy } = getTouchDistAndCenter(e.touches[0], e.touches[1]);
         const rect = viewportEl.getBoundingClientRect();
@@ -456,15 +487,49 @@ export function initInteractions({
 
       if (e.touches.length === 1) {
         touchPinch = null;
+        clearPendingTouchDrag();
         const t = e.touches[0];
+        const wrap = e.target.closest(".node-wrap");
+        const box = e.target.closest(".node-box");
         touchPan = {
           startX: t.clientX,
           startY: t.clientY,
           origPanX: panX,
           origPanY: panY,
           moved: false,
-          onNode: Boolean(e.target.closest(".node-wrap")),
+          onNode: Boolean(wrap),
         };
+
+        const state = getState();
+        if (box && wrap && state.role !== "viewer" && !state.editingNodeId) {
+          const nid = wrap.dataset.nodeId;
+          const node = state.layout?.byId?.get(nid) || state.nodes.find((n) => n.id === nid);
+          if (node && node.parent_id !== null) {
+            const startX = t.clientX;
+            const startY = t.clientY;
+            const timerId = setTimeout(() => {
+              pendingTouchDrag = null;
+              touchPan = null;
+              navigator.vibrate?.(25);
+              dragState = {
+                nodeId: nid,
+                nodeText: (node.text || "노드").split("\n")[0],
+                startX,
+                startY,
+                dragging: false,
+                isTouch: true,
+                forbiddenIds: collectSubtreeIds(nid, getState().layout?.childrenMap),
+                targetId: null,
+                targetRect: null,
+                targetDepth: 4,
+                direction: null,
+              };
+              activateNodeDrag();
+              updateDragPointer(startX, startY);
+            }, 420);
+            pendingTouchDrag = { nodeId: nid, startX, startY, timerId };
+          }
+        }
       }
     },
     { passive: false }
@@ -473,7 +538,7 @@ export function initInteractions({
   viewportEl.addEventListener(
     "touchmove",
     (e) => {
-      if (e.touches.length === 2 && touchPinch) {
+      if (e.touches.length >= 2 && touchPinch) {
         e.preventDefault();
         const { dist, cx, cy } = getTouchDistAndCenter(e.touches[0], e.touches[1]);
         const rect = viewportEl.getBoundingClientRect();
@@ -497,6 +562,20 @@ export function initInteractions({
         return;
       }
 
+      if (e.touches.length === 1 && dragState?.isTouch && dragState.dragging) {
+        e.preventDefault();
+        const t = e.touches[0];
+        updateDragPointer(t.clientX, t.clientY);
+        return;
+      }
+
+      if (e.touches.length === 1 && pendingTouchDrag) {
+        const t = e.touches[0];
+        if (Math.hypot(t.clientX - pendingTouchDrag.startX, t.clientY - pendingTouchDrag.startY) > 8) {
+          clearPendingTouchDrag();
+        }
+      }
+
       if (e.touches.length === 1 && touchPan) {
         const t = e.touches[0];
         const dx = t.clientX - touchPan.startX;
@@ -516,6 +595,17 @@ export function initInteractions({
   );
 
   viewportEl.addEventListener("touchend", (e) => {
+    clearPendingTouchDrag();
+    if (dragState?.isTouch && dragState.dragging && e.touches.length === 0) {
+      e.preventDefault();
+      const { nodeId, targetId, direction } = dragState;
+      cancelNodeDrag();
+      if (targetId && direction) {
+        actions.moveNode?.(nodeId, targetId, direction);
+      }
+      return;
+    }
+
     if (e.touches.length < 2) {
       touchPinch = null;
     }
@@ -534,6 +624,15 @@ export function initInteractions({
         }
       }
     }
+  });
+
+  viewportEl.addEventListener("touchcancel", () => {
+    clearPendingTouchDrag();
+    if (dragState?.isTouch) {
+      cancelNodeDrag();
+    }
+    touchPan = null;
+    touchPinch = null;
   });
 
   // 모바일 텍스트 편집 액션 바 연결

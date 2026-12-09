@@ -3,11 +3,11 @@
  */
 
 import { computeLayout } from "./layout.js";
-import { renderMindmap } from "./renderer.js?v=7";
+import { renderMindmap } from "./renderer.js?v=8";
 import { initStyleBar } from "./stylebar.js";
-import { initAttachmentManager } from "./attachments.js";
+import { initAttachmentManager } from "./attachments.js?v=8";
 import { initCollabManager } from "./collab.js";
-import { initInteractions } from "./interactions.js?v=7";
+import { initInteractions } from "./interactions.js?v=8";
 
 const clientId = Math.random().toString(36).slice(2, 10);
 const urlParams = new URLSearchParams(location.search);
@@ -564,7 +564,8 @@ async function pasteImagesToNode(nodeId, files) {
       state.editingNodeId = null;
     }
     for (const file of files) {
-      await api.uploadInlineImage(nodeId, file);
+      const compressed = await attMgr.compressImageIfNeeded(file);
+      await api.uploadInlineImage(nodeId, compressed);
     }
     state.selectedIds = new Set([nodeId]);
     showToast("캡처 이미지를 글상자 하단에 바로 추가했습니다.");

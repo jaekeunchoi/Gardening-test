@@ -369,6 +369,7 @@ html, body {
   transition: box-shadow 0.12s;
   white-space: pre;
   line-height: 1.35;
+  -webkit-touch-callout: none;
 }
 
 .node-box.shape-double-rounded {
@@ -1137,5 +1138,11 @@ body.dragging-node .att-tooltip {
   .inline-img-resize {
     width: 20px;
     height: 20px;
+  }
+
+  .drop-zone {
+    height: 30px;
+    padding: 0 11px;
+    font-size: 12.5px;
   }
 }

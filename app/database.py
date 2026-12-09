@@ -158,67 +158,86 @@ def get_conn() -> Iterator[_DBConn]:
         raw_conn.close()
 
 
-_SCHEMA_STATEMENTS = (
-    """
-    CREATE TABLE IF NOT EXISTS maps (
-        id TEXT PRIMARY KEY,
-        title TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL
+def _get_schema_statements(is_postgres: bool) -> tuple[str, ...]:
+    blob_type = "BYTEA" if is_postgres else "BLOB"
+    return (
+        """
+        CREATE TABLE IF NOT EXISTS maps (
+            id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        )
+        """,
+        """
+        CREATE TABLE IF NOT EXISTS nodes (
+            id TEXT PRIMARY KEY,
+            map_id TEXT NOT NULL,
+            parent_id TEXT,
+            order_index INTEGER NOT NULL DEFAULT 0,
+            text TEXT NOT NULL DEFAULT '',
+            collapsed INTEGER NOT NULL DEFAULT 0,
+            style_json TEXT NOT NULL,
+            inline_images_json TEXT NOT NULL DEFAULT '[]',
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_nodes_map_id ON nodes(map_id)",
+        "CREATE INDEX IF NOT EXISTS idx_nodes_parent_id ON nodes(parent_id)",
+        """
+        CREATE TABLE IF NOT EXISTS attachments (
+            id TEXT PRIMARY KEY,
+            node_id TEXT NOT NULL,
+            map_id TEXT NOT NULL,
+            original_filename TEXT NOT NULL,
+            stored_filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
+            FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_attachments_map_id ON attachments(map_id)",
+        "CREATE INDEX IF NOT EXISTS idx_attachments_node_id ON attachments(node_id)",
+        """
+        CREATE TABLE IF NOT EXISTS invites (
+            token TEXT PRIMARY KEY,
+            map_id TEXT NOT NULL,
+            created_by TEXT NOT NULL,
+            role TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            active INTEGER NOT NULL DEFAULT 1,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_invites_map_id ON invites(map_id)",
+        f"""
+        CREATE TABLE IF NOT EXISTS stored_files (
+            id TEXT PRIMARY KEY,
+            map_id TEXT NOT NULL,
+            node_id TEXT,
+            kind TEXT NOT NULL,
+            filename TEXT NOT NULL,
+            mime_type TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            data {blob_type} NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE,
+            FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE
+        )
+        """,
+        "CREATE INDEX IF NOT EXISTS idx_stored_files_map_id ON stored_files(map_id)",
+        "CREATE INDEX IF NOT EXISTS idx_stored_files_node_id ON stored_files(node_id)",
     )
-    """,
-    """
-    CREATE TABLE IF NOT EXISTS nodes (
-        id TEXT PRIMARY KEY,
-        map_id TEXT NOT NULL,
-        parent_id TEXT,
-        order_index INTEGER NOT NULL DEFAULT 0,
-        text TEXT NOT NULL DEFAULT '',
-        collapsed INTEGER NOT NULL DEFAULT 0,
-        style_json TEXT NOT NULL,
-        inline_images_json TEXT NOT NULL DEFAULT '[]',
-        created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_nodes_map_id ON nodes(map_id)",
-    "CREATE INDEX IF NOT EXISTS idx_nodes_parent_id ON nodes(parent_id)",
-    """
-    CREATE TABLE IF NOT EXISTS attachments (
-        id TEXT PRIMARY KEY,
-        node_id TEXT NOT NULL,
-        map_id TEXT NOT NULL,
-        original_filename TEXT NOT NULL,
-        stored_filename TEXT NOT NULL,
-        mime_type TEXT NOT NULL,
-        size INTEGER NOT NULL,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (node_id) REFERENCES nodes(id) ON DELETE CASCADE,
-        FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_attachments_map_id ON attachments(map_id)",
-    "CREATE INDEX IF NOT EXISTS idx_attachments_node_id ON attachments(node_id)",
-    """
-    CREATE TABLE IF NOT EXISTS invites (
-        token TEXT PRIMARY KEY,
-        map_id TEXT NOT NULL,
-        created_by TEXT NOT NULL,
-        role TEXT NOT NULL,
-        label TEXT NOT NULL DEFAULT '',
-        active INTEGER NOT NULL DEFAULT 1,
-        created_at TEXT NOT NULL,
-        FOREIGN KEY (map_id) REFERENCES maps(id) ON DELETE CASCADE
-    )
-    """,
-    "CREATE INDEX IF NOT EXISTS idx_invites_map_id ON invites(map_id)",
-)
 
 
 def init_db() -> None:
     with get_conn() as conn:
-        for stmt in _SCHEMA_STATEMENTS:
+        for stmt in _get_schema_statements(conn.is_postgres):
             conn.execute(stmt)
 
 
@@ -737,6 +756,55 @@ def delete_nodes_subtree(node_ids: list[str]) -> Optional[dict]:
     return {"map_id": map_id, "deleted_ids": all_ids}
 
 
+def save_stored_file(
+    file_id: str,
+    map_id: str,
+    node_id: Optional[str],
+    kind: str,
+    filename: str,
+    mime_type: str,
+    data: bytes,
+) -> None:
+    now = utc_now()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO stored_files (id, map_id, node_id, kind, filename, mime_type, size, data, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET
+                map_id = EXCLUDED.map_id,
+                node_id = EXCLUDED.node_id,
+                kind = EXCLUDED.kind,
+                filename = EXCLUDED.filename,
+                mime_type = EXCLUDED.mime_type,
+                size = EXCLUDED.size,
+                data = EXCLUDED.data
+            """,
+            (file_id, map_id, node_id, kind, filename, mime_type, len(data), data, now),
+        )
+
+
+def get_stored_file(file_id: str) -> Optional[dict]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+        if row is None:
+            return None
+        item = dict(row)
+        item["data"] = bytes(row["data"])
+        return item
+
+
+def stored_file_exists(file_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT 1 FROM stored_files WHERE id = ?", (file_id,)).fetchone()
+        return row is not None
+
+
+def delete_stored_file(file_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("DELETE FROM stored_files WHERE id = ?", (file_id,))
+
+
 def add_attachment(
     node_id: str,
     map_id: str,
@@ -774,6 +842,7 @@ def delete_attachment(att_id: str) -> Optional[dict]:
             return None
         record = dict(row)
         conn.execute("DELETE FROM attachments WHERE id = ?", (att_id,))
+        conn.execute("DELETE FROM stored_files WHERE id = ?", (record["stored_filename"],))
         conn.execute("UPDATE maps SET updated_at = ? WHERE id = ?", (now, record["map_id"]))
 
     _safe_unlink(get_attachments_dir() / record["stored_filename"])
@@ -839,6 +908,7 @@ def delete_inline_image(node_id: str, img_id: str) -> Optional[dict]:
             "UPDATE nodes SET inline_images_json = ?, updated_at = ? WHERE id = ?",
             (json.dumps(new_images, ensure_ascii=False), now, node_id),
         )
+        conn.execute("DELETE FROM stored_files WHERE id = ?", (Path(removed_filename).name,))
         conn.execute("UPDATE maps SET updated_at = ? WHERE id = ?", (now, row["map_id"]))
         map_id = row["map_id"]
 
