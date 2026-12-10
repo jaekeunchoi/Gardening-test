@@ -3,13 +3,14 @@
  */
 
 import { computeLayout } from "./layout.js";
-import { renderMindmap } from "./renderer.js?v=9";
+import { renderMindmap } from "./renderer.js?v=11";
 import { initStyleBar } from "./stylebar.js";
-import { initAttachmentManager } from "./attachments.js?v=9";
-import { initInteractions } from "./interactions.js?v=9";
-import { createLocalStorageApi, STORAGE_KEY } from "./storage.js?v=9";
+import { initAttachmentManager } from "./attachments.js?v=11";
+import { initInteractions } from "./interactions.js?v=11";
 
-let currentMapId = null;
+const clientId = Math.random().toString(36).slice(2, 10);
+const LAST_MAP_KEY = "mindmap_last_map_id";
+let currentMapId = localStorage.getItem(LAST_MAP_KEY) || null;
 
 const state = {
   maps: [],
@@ -47,17 +48,203 @@ function showToast(msg) {
   toastTimer = setTimeout(() => toastEl.classList.add("hidden"), 2800);
 }
 
+const lockOverlayEl = document.getElementById("auth-lock-overlay");
+const lockFormEl = document.getElementById("auth-lock-form");
+const lockPasswordInput = document.getElementById("auth-password-input");
+const lockErrorEl = document.getElementById("auth-error-msg");
+const btnLockApp = document.getElementById("btn-lock-app");
+
 function isReadOnly() {
   return state.role === "viewer";
 }
 
-const api = createLocalStorageApi();
+function showLockScreen() {
+  lockErrorEl.classList.add("hidden");
+  lockErrorEl.textContent = "";
+  lockPasswordInput.value = "";
+  lockOverlayEl.classList.remove("hidden");
+  requestAnimationFrame(() => lockPasswordInput.focus());
+}
 
-function renderLocalStorageBadge() {
+function hideLockScreen() {
+  lockOverlayEl.classList.add("hidden");
+  lockErrorEl.classList.add("hidden");
+}
+
+async function req(url, options = {}) {
+  const res = await fetch(url, {
+    ...options,
+    credentials: "same-origin",
+    headers: { "X-Client-Id": clientId, ...(options.headers || {}) },
+  });
+  if (res.status === 401 && !url.startsWith("/api/auth/")) {
+    stopCloudSync();
+    showLockScreen();
+  }
+  if (!res.ok) {
+    let msg = `요청 실패 (${res.status})`;
+    try {
+      const err = await res.json();
+      if (err.detail) msg = err.detail;
+    } catch {
+      // ignore
+    }
+    throw new Error(msg);
+  }
+  return res.json();
+}
+
+const api = {
+  authStatus: () => req("/api/auth/status"),
+  authLogin: (password) =>
+    req("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ password }),
+    }),
+  authLogout: () => req("/api/auth/logout", { method: "POST" }),
+  listMaps: () => req("/api/maps"),
+  createMap: (title) =>
+    req("/api/maps", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ title }),
+    }),
+  getMap: (mapId) => req(`/api/maps/${mapId}`),
+  exportMap: (mapId) => req(`/api/maps/${mapId}/export`),
+  importMap: (bundle) =>
+    req("/api/maps/import", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(bundle),
+    }),
+  createNode: (mapId, body) =>
+    req(`/api/maps/${mapId}/nodes`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  updateNode: (nodeId, body) =>
+    req(`/api/nodes/${nodeId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    }),
+  moveNode: (nodeId, targetId, direction) =>
+    req(`/api/nodes/${nodeId}/move`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ target_id: targetId, direction }),
+    }),
+  batchStyle: (nodeIds, stylePatch) =>
+    req("/api/nodes/batch-style", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ node_ids: nodeIds, style_patch: stylePatch }),
+    }),
+  batchCollapse: (items) =>
+    req("/api/nodes/batch-collapse", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ items }),
+    }),
+  batchDelete: (nodeIds) =>
+    req("/api/nodes/batch-delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ node_ids: nodeIds }),
+    }),
+  deleteNode: (nodeId) => req(`/api/nodes/${nodeId}`, { method: "DELETE" }),
+  uploadAttachment: (nodeId, file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req(`/api/nodes/${nodeId}/attachments`, { method: "POST", body: fd });
+  },
+  openAttachmentNative: (attId) =>
+    req(`/api/attachments/${attId}/open-native`, { method: "POST" }),
+  deleteAttachment: (attId) => req(`/api/attachments/${attId}`, { method: "DELETE" }),
+  uploadInlineImage: (nodeId, file) => {
+    const fd = new FormData();
+    fd.append("file", file);
+    return req(`/api/nodes/${nodeId}/inline-images`, { method: "POST", body: fd });
+  },
+  resizeInlineImage: (nodeId, imgId, width) =>
+    req(`/api/nodes/${nodeId}/inline-images/${imgId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ width }),
+    }),
+  deleteInlineImage: (nodeId, imgId) =>
+    req(`/api/nodes/${nodeId}/inline-images/${imgId}`, { method: "DELETE" }),
+};
+
+let syncWs = null;
+let syncWsMapId = null;
+let syncReconnectTimer = null;
+let syncPollTimer = null;
+
+function stopCloudSync() {
+  syncWsMapId = null;
+  if (syncReconnectTimer) {
+    clearTimeout(syncReconnectTimer);
+    syncReconnectTimer = null;
+  }
+  if (syncPollTimer) {
+    clearInterval(syncPollTimer);
+    syncPollTimer = null;
+  }
+  if (syncWs) {
+    syncWs.onclose = null;
+    syncWs.close();
+    syncWs = null;
+  }
+}
+
+function startCloudSync(mapId, supportsWebsocket = true) {
+  stopCloudSync();
+  if (!mapId) return;
+  syncWsMapId = mapId;
+
+  if (!supportsWebsocket) {
+    syncPollTimer = setInterval(() => {
+      if (!document.hidden && !state.editingNodeId && syncWsMapId === mapId && lockOverlayEl.classList.contains("hidden")) {
+        reloadMap(false).catch(() => {});
+      }
+    }, 8000);
+    return;
+  }
+
+  const proto = location.protocol === "https:" ? "wss:" : "ws:";
+  const qs = `client_id=${encodeURIComponent(clientId)}&name=${encodeURIComponent("내PC")}`;
+  syncWs = new WebSocket(`${proto}//${location.host}/ws/${mapId}?${qs}`);
+
+  syncWs.onmessage = (event) => {
+    try {
+      const msg = JSON.parse(event.data);
+      if (msg.type === "sync" && !state.editingNodeId) {
+        reloadMap(false).catch(() => {});
+      }
+    } catch {
+      // ignore invalid payload
+    }
+  };
+
+  syncWs.onclose = (ev) => {
+    if (ev.code === 4401) {
+      showLockScreen();
+      return;
+    }
+    if (syncWsMapId === mapId && lockOverlayEl.classList.contains("hidden")) {
+      syncReconnectTimer = setTimeout(() => startCloudSync(mapId, supportsWebsocket), 2500);
+    }
+  };
+}
+
+function renderCloudBadge() {
   const el = document.getElementById("presence-list");
   if (!el) return;
   el.innerHTML =
-    '<span class="presence-pill" title="모든 변경 사항이 이 브라우저(localStorage)에만 자동 저장됩니다"><span class="presence-dot" style="background:#059669"></span><span>🔒 내 기기 저장</span></span>';
+    '<span class="presence-pill" title="PC와 스마트폰이 Supabase 클라우드 DB로 실시간 동기화됩니다"><span class="presence-dot" style="background:#059669"></span><span>☁️ Supabase 동기화</span></span>';
 }
 
 const styleBar = initStyleBar({
@@ -499,10 +686,11 @@ async function refreshMapSelector() {
 
 mapSelector.addEventListener("change", async () => {
   currentMapId = mapSelector.value;
-  api.setActiveMapId(currentMapId);
+  if (currentMapId) localStorage.setItem(LAST_MAP_KEY, currentMapId);
   state.selectedIds.clear();
   state.editingNodeId = null;
   await reloadMap(true);
+  startCloudSync(currentMapId, state.supportsWebsocket);
 });
 
 document.getElementById("btn-new-map").addEventListener("click", async () => {
@@ -511,9 +699,10 @@ document.getElementById("btn-new-map").addEventListener("click", async () => {
   try {
     const res = await api.createMap(title);
     currentMapId = res.map.id;
-    api.setActiveMapId(currentMapId);
+    localStorage.setItem(LAST_MAP_KEY, currentMapId);
     await refreshMapSelector();
     await reloadMap(true);
+    startCloudSync(currentMapId, state.supportsWebsocket);
   } catch (err) {
     showToast(err.message);
   }
@@ -552,32 +741,15 @@ importJsonInput.addEventListener("change", async () => {
     const bundle = JSON.parse(text);
     const res = await api.importMap(bundle);
     currentMapId = res.map.id;
-    api.setActiveMapId(currentMapId);
+    localStorage.setItem(LAST_MAP_KEY, currentMapId);
     state.selectedIds.clear();
     state.editingNodeId = null;
     await refreshMapSelector();
     await reloadMap(true);
+    startCloudSync(currentMapId, state.supportsWebsocket);
     showToast(`'${res.map.title}' 마인드맵을 불러왔습니다.`);
   } catch (err) {
     showToast(`불러오기 실패: ${err.message}`);
-  }
-});
-
-document.getElementById("btn-reset-local")?.addEventListener("click", async () => {
-  if (!window.confirm("현재 브라우저에 저장된 데이터를 모두 지우고 기본 초기 마인드맵으로 되돌릴까요?")) {
-    return;
-  }
-  try {
-    const res = await api.resetToDefault();
-    currentMapId = res.map.id;
-    api.setActiveMapId(currentMapId);
-    state.selectedIds.clear();
-    state.editingNodeId = null;
-    await refreshMapSelector();
-    await reloadMap(true);
-    showToast("기본 초기 마인드맵으로 복원했습니다.");
-  } catch (err) {
-    showToast(err.message);
   }
 });
 
@@ -608,22 +780,67 @@ helpModal.addEventListener("mousedown", (e) => {
   if (e.target === helpModal) helpModal.classList.add("hidden");
 });
 
-window.addEventListener("storage", (e) => {
-  if (e.key === STORAGE_KEY && !state.editingNodeId) {
-    currentMapId = api.getActiveMapId();
-    refreshMapSelector().then(() => reloadMap(false));
+async function loadAppData() {
+  renderCloudBadge();
+  await refreshMapSelector();
+  if (currentMapId) {
+    localStorage.setItem(LAST_MAP_KEY, currentMapId);
+    await reloadMap(true);
+    startCloudSync(currentMapId, state.supportsWebsocket);
+  }
+}
+
+lockFormEl.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  lockErrorEl.classList.add("hidden");
+  const pw = lockPasswordInput.value;
+  try {
+    await api.authLogin(pw);
+    hideLockScreen();
+    lockPasswordInput.value = "";
+    btnLockApp.classList.remove("hidden");
+    await loadAppData();
+  } catch (err) {
+    lockErrorEl.textContent = err.message || "비밀번호가 올바르지 않습니다.";
+    lockErrorEl.classList.remove("hidden");
+    lockPasswordInput.focus();
+    lockPasswordInput.select();
+  }
+});
+
+btnLockApp.addEventListener("click", async () => {
+  try {
+    await api.authLogout();
+  } catch {
+    // ignore
+  }
+  stopCloudSync();
+  state.nodes = [];
+  state.selectedIds.clear();
+  state.editingNodeId = null;
+  nodesLayerEl.innerHTML = "";
+  svgEl.innerHTML = "";
+  btnLockApp.classList.add("hidden");
+  showLockScreen();
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && currentMapId && !state.editingNodeId && lockOverlayEl.classList.contains("hidden")) {
+    reloadMap(false).catch(() => {});
   }
 });
 
 // 초기 부팅
 async function bootstrap() {
   try {
-    renderLocalStorageBadge();
-    currentMapId = api.getActiveMapId();
-    await refreshMapSelector();
-    if (currentMapId) {
-      await reloadMap(true);
+    const status = await api.authStatus();
+    btnLockApp.classList.toggle("hidden", !status.auth_required);
+    if (status.auth_required && !status.authenticated) {
+      showLockScreen();
+      return;
     }
+    hideLockScreen();
+    await loadAppData();
   } catch (err) {
     showToast(`초기화 오류: ${err.message}`);
   }

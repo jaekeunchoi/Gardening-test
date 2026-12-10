@@ -367,7 +367,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
   async function compressImageIfNeeded(file) {
     if (!file || !file.type?.startsWith("image/")) return file;
     if (file.type === "image/gif" || file.type === "image/svg+xml") return file;
-    if (file.size <= 400 * 1024) return file;
+    if (file.size <= 1.2 * 1024 * 1024) return file;
 
     const url = URL.createObjectURL(file);
     try {
@@ -377,7 +377,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
         el.onerror = reject;
         el.src = url;
       });
-      const maxSide = 1200;
+      const maxSide = 1600;
       const w = img.naturalWidth || img.width;
       const h = img.naturalHeight || img.height;
       if (!w || !h) return file;
@@ -392,7 +392,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
       if (!ctx) return file;
       ctx.drawImage(img, 0, 0, targetW, targetH);
 
-      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.80));
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/jpeg", 0.84));
       if (!blob || blob.size >= file.size) return file;
       const baseName = (file.name || "photo").replace(/\.[^.]+$/, "");
       return new File([blob], `${baseName}.jpg`, { type: "image/jpeg" });

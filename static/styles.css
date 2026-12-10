@@ -1018,6 +1018,89 @@ body.dragging-node .att-tooltip {
   box-shadow: 0 6px 20px rgba(0, 0, 0, 0.25);
 }
 
+/* 앱 비밀번호(PIN) 잠금 화면 */
+.auth-lock-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(248, 250, 252, 0.94);
+  backdrop-filter: blur(8px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+}
+
+.auth-lock-card {
+  width: 100%;
+  max-width: 360px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 16px;
+  padding: 28px 24px 22px;
+  box-shadow: 0 20px 50px rgba(15, 23, 42, 0.16);
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  text-align: center;
+}
+
+.auth-lock-icon {
+  font-size: 32px;
+  margin-bottom: 8px;
+}
+
+.auth-lock-card h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+  color: #0f172a;
+}
+
+.auth-lock-desc {
+  margin: 0 0 18px;
+  font-size: 13px;
+  color: #475569;
+  line-height: 1.5;
+}
+
+#auth-password-input {
+  height: 44px;
+  border: 1.5px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 0 14px;
+  font-size: 16px;
+  text-align: center;
+  outline: none;
+  transition: border-color 0.15s;
+}
+
+#auth-password-input:focus {
+  border-color: var(--primary);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);
+}
+
+.auth-error {
+  margin-top: 8px;
+  font-size: 12.5px;
+  color: var(--danger);
+  font-weight: 600;
+}
+
+.auth-submit-btn {
+  margin-top: 14px;
+  height: 42px;
+  font-size: 14px;
+  font-weight: 600;
+  border-radius: 10px;
+}
+
+.auth-lock-note {
+  margin: 14px 0 0;
+  font-size: 11.5px;
+  color: #64748b;
+  line-height: 1.45;
+}
+
 #text-measure {
   position: fixed;
   left: -99999px;

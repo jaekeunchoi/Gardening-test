@@ -184,3 +184,7 @@ class InviteOut(BaseModel):
     label: str
     active: bool
     created_at: str
+
+
+class AuthLoginRequest(BaseModel):
+    password: str = ""

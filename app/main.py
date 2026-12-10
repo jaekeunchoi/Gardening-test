@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import hashlib
+import hmac
 import mimetypes
 import os
 import re
@@ -28,6 +30,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app import database as db
 from app.models import (
+    AuthLoginRequest,
     BatchCollapseUpdate,
     BatchDeleteRequest,
     BatchStyleUpdate,
@@ -189,6 +192,51 @@ async def lifespan(_app: FastAPI):
 
 app = FastAPI(title="ThinkWise 스타일 텃밭관리 마인드맵", lifespan=lifespan)
 
+AUTH_COOKIE_NAME = "mindmap_auth"
+AUTH_COOKIE_MAX_AGE = 60 * 60 * 24 * 365
+PUBLIC_API_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/auth/logout"}
+
+
+def get_app_password() -> str:
+    return os.environ.get("APP_PASSWORD", "").strip()
+
+
+def _expected_auth_token(password: str) -> str:
+    return hmac.new(
+        password.encode("utf-8"),
+        b"gardening-mindmap-auth-v1",
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _is_valid_auth_cookie(cookie_val: Optional[str]) -> bool:
+    pw = get_app_password()
+    if not pw:
+        return True
+    if not cookie_val:
+        return False
+    return hmac.compare_digest(cookie_val, _expected_auth_token(pw))
+
+
+def is_request_authenticated(request: Request) -> bool:
+    return _is_valid_auth_cookie(request.cookies.get(AUTH_COOKIE_NAME))
+
+
+def is_ws_authenticated(websocket: WebSocket) -> bool:
+    return _is_valid_auth_cookie(websocket.cookies.get(AUTH_COOKIE_NAME))
+
+
+@app.middleware("http")
+async def app_password_middleware(request: Request, call_next):
+    path = request.url.path
+    if path.startswith("/api/") and path not in PUBLIC_API_PATHS:
+        if not is_request_authenticated(request):
+            return JSONResponse(
+                status_code=401,
+                content={"detail": "비밀번호 인증이 필요합니다."},
+            )
+    return await call_next(request)
+
 if STATIC_DIR.exists():
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
@@ -204,9 +252,50 @@ async def health() -> dict:
     return {
         "ok": True,
         "database": "postgres" if db.is_postgres_enabled() else "sqlite",
+        "auth_required": bool(get_app_password()),
         "is_vercel": db.is_vercel_env(),
         "supports_websocket": not db.is_vercel_env(),
     }
+
+
+@app.get("/api/auth/status")
+async def api_auth_status(request: Request) -> dict:
+    return {
+        "auth_required": bool(get_app_password()),
+        "authenticated": is_request_authenticated(request),
+    }
+
+
+@app.post("/api/auth/login")
+async def api_auth_login(
+    payload: AuthLoginRequest,
+    request: Request,
+    response: Response,
+) -> dict:
+    pw = get_app_password()
+    if pw:
+        if not hmac.compare_digest(payload.password, pw):
+            raise HTTPException(status_code=401, detail="비밀번호가 올바르지 않습니다.")
+        is_https = (
+            request.url.scheme == "https"
+            or request.headers.get("x-forwarded-proto") == "https"
+        )
+        response.set_cookie(
+            key=AUTH_COOKIE_NAME,
+            value=_expected_auth_token(pw),
+            max_age=AUTH_COOKIE_MAX_AGE,
+            httponly=True,
+            samesite="lax",
+            secure=is_https,
+            path="/",
+        )
+    return {"authenticated": True}
+
+
+@app.post("/api/auth/logout")
+async def api_auth_logout(response: Response) -> dict:
+    response.delete_cookie(key=AUTH_COOKIE_NAME, path="/")
+    return {"authenticated": False}
 
 
 @app.get("/api/maps")
@@ -766,6 +855,9 @@ async def websocket_endpoint(
     color: str = Query(default="#2563EB"),
     invite: Optional[str] = Query(default=None),
 ) -> None:
+    if not is_ws_authenticated(websocket):
+        await websocket.close(code=4401)
+        return
     cid = client_id or uuid.uuid4().hex[:8]
     role = "owner"
     if invite:

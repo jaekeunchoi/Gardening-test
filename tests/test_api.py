@@ -11,6 +11,7 @@ from fastapi.testclient import TestClient
 @pytest.fixture()
 def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
     monkeypatch.setenv("MINDMAP_DATA_DIR", str(tmp_path / "data"))
     from app.main import app
 
@@ -206,6 +207,7 @@ def test_vercel_mode_entrypoint_and_urls(tmp_path: Path, monkeypatch: pytest.Mon
     from app import database as db
 
     monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.delenv("APP_PASSWORD", raising=False)
     monkeypatch.delenv("MINDMAP_DATA_DIR", raising=False)
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
@@ -405,6 +407,34 @@ def test_stored_files_db_persistence_and_cascade_delete(client: TestClient):
     assert del_node.status_code == 200
     assert db.stored_file_exists(att_record["stored_filename"]) is False
     assert db.stored_file_exists(img["filename"]) is False
+
+
+def test_app_password_lock_and_cookie_auth(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("DATABASE_URL", raising=False)
+    monkeypatch.setenv("MINDMAP_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.setenv("APP_PASSWORD", "4388")
+    from app.main import app
+
+    with TestClient(app) as tc:
+        assert tc.get("/api/maps").status_code == 401
+        status = tc.get("/api/auth/status").json()
+        assert status == {"auth_required": True, "authenticated": False}
+
+        bad = tc.post("/api/auth/login", json={"password": "0000"})
+        assert bad.status_code == 401
+
+        good = tc.post("/api/auth/login", json={"password": "4388"})
+        assert good.status_code == 200
+        assert good.json()["authenticated"] is True
+        assert "mindmap_auth" in tc.cookies
+
+        assert tc.get("/api/maps").status_code == 200
+
+        out = tc.post("/api/auth/logout")
+        assert out.status_code == 200
+        assert out.json()["authenticated"] is False
+        assert tc.get("/api/maps").status_code == 401
+
 
 
 

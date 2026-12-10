@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>텃밭관리 마인드맵 (ThinkWise 스타일)</title>
-  <link rel="stylesheet" href="/static/styles.css?v=10" />
+  <link rel="stylesheet" href="/static/styles.css?v=11" />
 </head>
 <body>
   <!-- 상단 메인 툴바 -->
@@ -15,7 +15,6 @@
       <button id="btn-new-map" class="btn btn-sm" title="새 마인드맵 만들기">+ 새 맵</button>
       <button id="btn-export-json" class="btn btn-sm" title="현재 마인드맵을 JSON 파일로 다운로드">💾 내보내기</button>
       <button id="btn-import-json" class="btn btn-sm" title="백업된 JSON 파일을 선택해 불러오기">📂 불러오기</button>
-      <button id="btn-reset-local" class="btn btn-sm btn-danger-outline" title="내 브라우저 데이터를 기본 초기 마인드맵으로 복원">🔄 초기화</button>
       <button id="btn-add-child" class="btn btn-sm btn-primary" title="선택 노드에 하위 글상자 추가 (Space)">+ 하위 추가 (Space)</button>
       <button id="btn-add-inline-img" class="btn btn-sm" title="선택한 글상자 하단에 사진 바로 추가 (또는 Ctrl+V)">🖼️ 하단 사진</button>
       <button id="btn-delete-node" class="btn btn-sm btn-danger-outline" title="선택 노드 삭제 (Delete)">삭제</button>
@@ -32,6 +31,7 @@
       <div id="presence-list" class="presence-list" title="현재 접속 중인 사용자"></div>
       <span id="role-badge" class="role-badge hidden"></span>
       <button id="btn-collab" class="btn btn-sm btn-accent hidden">👥 협업 초대</button>
+      <button id="btn-lock-app" class="btn btn-sm hidden" title="잠금 화면으로 전환">🔒 잠금</button>
       <button id="btn-help" class="btn btn-sm" title="단축키 및 사용법">?</button>
     </div>
   </header>
@@ -252,9 +252,28 @@
     </div>
   </div>
 
+  <!-- 앱 비밀번호(PIN) 잠금 화면 -->
+  <div id="auth-lock-overlay" class="auth-lock-overlay hidden" role="dialog" aria-modal="true" aria-labelledby="auth-lock-title">
+    <form id="auth-lock-form" class="auth-lock-card">
+      <div class="auth-lock-icon">🔒</div>
+      <h2 id="auth-lock-title">텃밭 마인드맵 잠금</h2>
+      <p class="auth-lock-desc">개인 전용 앱입니다. 비밀번호(PIN)를 입력해 주세요.</p>
+      <input
+        id="auth-password-input"
+        type="password"
+        autocomplete="current-password"
+        placeholder="비밀번호(PIN) 입력"
+        required
+      />
+      <div id="auth-error-msg" class="auth-error hidden"></div>
+      <button id="auth-submit-btn" type="submit" class="btn btn-primary auth-submit-btn">잠금 해제</button>
+      <p class="auth-lock-note">한 번 인증하면 이 기기 브라우저에서는 재접속 시 자동으로 잠금이 풀립니다.</p>
+    </form>
+  </div>
+
   <!-- 알림 토스트 -->
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/static/js/app.js?v=9"></script>
+  <script type="module" src="/static/js/app.js?v=11"></script>
 </body>
 </html>
