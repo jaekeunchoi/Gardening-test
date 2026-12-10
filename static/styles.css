@@ -816,23 +816,32 @@ body.dragging-node .att-tooltip {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   padding: 0 10px;
   cursor: move;
 }
 
 .viewer-title {
+  flex: 1 1 0;
+  min-width: 0;
   font-size: 13px;
   font-weight: 600;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 320px;
 }
 
 .viewer-actions {
   display: flex;
   align-items: center;
   gap: 5px;
+  flex-shrink: 0;
+}
+
+.viewer-icon-btn {
+  min-width: 26px;
+  padding: 0 5px;
+  justify-content: center;
 }
 
 .viewer-zoom-label {
@@ -1117,12 +1126,36 @@ body.dragging-node .att-tooltip {
   }
 
   .viewer-window {
+    min-width: 0;
     max-width: calc(100vw - 16px) !important;
     max-height: calc(100vh - 64px) !important;
   }
 
+  .viewer-header {
+    height: 42px;
+    padding: 0 8px;
+    gap: 6px;
+  }
+
   .viewer-title {
-    max-width: 140px;
+    max-width: none;
+    font-size: 12.5px;
+  }
+
+  .viewer-actions {
+    gap: 4px;
+  }
+
+  .viewer-zoom-label {
+    min-width: 32px;
+    font-size: 11px;
+  }
+
+  .viewer-actions .btn-mini {
+    min-width: 28px;
+    height: 28px;
+    padding: 0 6px;
+    justify-content: center;
   }
 
   .modal-card {

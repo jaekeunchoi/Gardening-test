@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>텃밭관리 마인드맵 (ThinkWise 스타일)</title>
-  <link rel="stylesheet" href="/static/styles.css?v=9" />
+  <link rel="stylesheet" href="/static/styles.css?v=10" />
 </head>
 <body>
   <!-- 상단 메인 툴바 -->
@@ -160,7 +160,13 @@
         <span id="viewer-zoom-label" class="viewer-zoom-label">100%</span>
         <button id="viewer-zoom-in" class="btn-mini" title="확대">+</button>
         <button id="viewer-zoom-reset" class="btn-mini" title="원래 크기">1:1</button>
-        <a id="viewer-download" class="btn-mini" download>다운로드</a>
+        <a id="viewer-download" class="btn-mini viewer-icon-btn" download title="다운로드" aria-label="다운로드">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M12 3v12" />
+            <path d="m7 10 5 5 5-5" />
+            <path d="M5 20h14" />
+          </svg>
+        </a>
         <button id="viewer-close" class="btn-mini btn-mini-danger" title="닫기">✕</button>
       </div>
     </div>
