@@ -188,3 +188,18 @@ class InviteOut(BaseModel):
 
 class AuthLoginRequest(BaseModel):
     password: str = ""
+
+
+class SnapshotNodeItem(BaseModel):
+    id: str
+    parent_id: Optional[str] = None
+    order_index: int = 0
+    text: str = ""
+    collapsed: bool = False
+    style: dict = Field(default_factory=dict)
+    inline_images: list[dict] = Field(default_factory=list)
+
+
+class MapSnapshotRequest(BaseModel):
+    title: Optional[str] = None
+    nodes: list[SnapshotNodeItem]

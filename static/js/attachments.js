@@ -23,7 +23,15 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)}MB`;
 }
 
-export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh }) {
+export function initAttachmentManager({
+  api,
+  showToast,
+  isReadOnly,
+  onRefresh,
+  onEnsureSaved,
+  onAttachmentDeleted,
+  onResizeInlineImage,
+}) {
   const tooltip = document.getElementById("att-tooltip");
   const fileInput = document.getElementById("hidden-file-input");
   const inlineImageInput = document.getElementById("hidden-inline-image-input");
@@ -104,7 +112,11 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
             await api.deleteAttachment(att.id);
             tooltip.classList.add("hidden");
             showToast("첨부파일을 삭제했습니다.");
-            await onRefresh();
+            if (onAttachmentDeleted) {
+              onAttachmentDeleted(node.id, att.id);
+            } else {
+              await onRefresh();
+            }
           } catch (err) {
             showToast(err.message);
           }
@@ -336,6 +348,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
       showToast("읽기 전용(뷰어) 권한입니다.");
       return;
     }
+    if (onEnsureSaved) await onEnsureSaved();
     for (const file of files) {
       await api.uploadAttachment(nodeId, file);
     }
@@ -408,6 +421,7 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
       showToast("읽기 전용(뷰어) 권한입니다.");
       return;
     }
+    if (onEnsureSaved) await onEnsureSaved();
     for (const file of files) {
       const compressed = await compressImageIfNeeded(file);
       await api.uploadInlineImage(nodeId, compressed);
@@ -444,6 +458,10 @@ export function initAttachmentManager({ api, showToast, isReadOnly, onRefresh })
       window.removeEventListener("touchmove", onMove);
       window.removeEventListener("touchend", onUp);
       if (latestW !== startW) {
+        if (onResizeInlineImage) {
+          onResizeInlineImage(nodeId, imgItem.id, latestW);
+          return;
+        }
         try {
           await api.resizeInlineImage(nodeId, imgItem.id, latestW);
           await onRefresh();

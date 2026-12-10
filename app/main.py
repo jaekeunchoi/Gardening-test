@@ -38,6 +38,7 @@ from app.models import (
     InviteCreate,
     InviteUpdate,
     MapCreate,
+    MapSnapshotRequest,
     NodeCreate,
     NodeMoveRequest,
     NodeUpdate,
@@ -341,6 +342,42 @@ async def api_export_map(map_id: str) -> dict:
     if bundle is None:
         raise HTTPException(status_code=404, detail="마인드맵을 찾을 수 없습니다.")
     return bundle
+
+
+@app.put("/api/maps/{map_id}/snapshot")
+async def api_save_map_snapshot(
+    map_id: str,
+    payload: MapSnapshotRequest,
+    request: Request,
+    x_invite_token: Optional[str] = Header(default=None),
+    x_client_id: Optional[str] = Header(default=None),
+) -> dict:
+    _ensure_ready()
+    require_write_permission(map_id, x_invite_token)
+    try:
+        saved = db.sync_map_snapshot(
+            map_id=map_id,
+            title=payload.title,
+            nodes=[n.model_dump() for n in payload.nodes],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if saved is None:
+        raise HTTPException(status_code=404, detail="마인드맵을 찾을 수 없습니다.")
+
+    lan_base_url, local_base_url = _build_base_urls(request)
+    saved["role"] = "owner"
+    saved["is_vercel"] = db.is_vercel_env()
+    saved["supports_websocket"] = not db.is_vercel_env()
+    saved["lan_base_url"] = lan_base_url
+    saved["local_base_url"] = local_base_url
+
+    await manager.broadcast(
+        map_id,
+        {"type": "sync", "reason": "map_saved"},
+        exclude_client=x_client_id,
+    )
+    return {"map": saved}
 
 
 @app.get("/api/maps/{map_id}")

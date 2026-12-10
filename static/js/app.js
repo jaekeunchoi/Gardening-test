@@ -3,10 +3,21 @@
  */
 
 import { computeLayout } from "./layout.js";
-import { renderMindmap } from "./renderer.js?v=12";
+import { renderMindmap } from "./renderer.js?v=13";
 import { initStyleBar } from "./stylebar.js";
-import { initAttachmentManager } from "./attachments.js?v=12";
-import { initInteractions } from "./interactions.js?v=12";
+import { initAttachmentManager } from "./attachments.js?v=13";
+import { initInteractions } from "./interactions.js?v=13";
+import {
+  batchCollapseDraft,
+  batchStyleDraft,
+  buildLocalExportBundle,
+  createDraftNode,
+  deleteDraftInlineImage,
+  deleteDraftSubtree,
+  moveDraftNode,
+  resizeDraftInlineImage,
+  updateDraftNode,
+} from "./draft.js?v=13";
 
 const clientId = Math.random().toString(36).slice(2, 10);
 const LAST_MAP_KEY = "mindmap_last_map_id";
@@ -20,6 +31,8 @@ const state = {
   selectedIds: new Set(),
   editingNodeId: null,
   tempNewNodeIds: new Set(),
+  isDirty: false,
+  isSaving: false,
   role: "owner",
   supportsWebsocket: true,
 };
@@ -112,6 +125,12 @@ const api = {
     }),
   getMap: (mapId) => req(`/api/maps/${mapId}`),
   exportMap: (mapId) => req(`/api/maps/${mapId}/export`),
+  saveMapSnapshot: (mapId, payload) =>
+    req(`/api/maps/${mapId}/snapshot`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }),
   importMap: (bundle) =>
     req("/api/maps/import", {
       method: "POST",
@@ -207,7 +226,14 @@ function startCloudSync(mapId, supportsWebsocket = true) {
 
   if (!supportsWebsocket) {
     syncPollTimer = setInterval(() => {
-      if (!document.hidden && !state.editingNodeId && syncWsMapId === mapId && lockOverlayEl.classList.contains("hidden")) {
+      if (
+        !document.hidden &&
+        !state.editingNodeId &&
+        !state.isDirty &&
+        !state.isSaving &&
+        syncWsMapId === mapId &&
+        lockOverlayEl.classList.contains("hidden")
+      ) {
         reloadMap(false).catch(() => {});
       }
     }, 8000);
@@ -221,7 +247,7 @@ function startCloudSync(mapId, supportsWebsocket = true) {
   syncWs.onmessage = (event) => {
     try {
       const msg = JSON.parse(event.data);
-      if (msg.type === "sync" && !state.editingNodeId) {
+      if (msg.type === "sync" && !state.editingNodeId && !state.isDirty && !state.isSaving) {
         reloadMap(false).catch(() => {});
       }
     } catch {
@@ -240,24 +266,85 @@ function startCloudSync(mapId, supportsWebsocket = true) {
   };
 }
 
+const btnSaveCloud = document.getElementById("btn-save-cloud");
+
 function renderCloudBadge() {
   const el = document.getElementById("presence-list");
   if (!el) return;
-  el.innerHTML =
-    '<span class="presence-pill" title="PC와 스마트폰이 Supabase 클라우드 DB로 실시간 동기화됩니다"><span class="presence-dot" style="background:#059669"></span><span>☁️ Supabase 동기화</span></span>';
+  if (state.isDirty) {
+    el.innerHTML =
+      '<span class="presence-pill" title="저장되지 않은 변경 사항이 있습니다. [저장] 또는 [내보내기]를 눌러 주세요."><span class="presence-dot" style="background:#d97706"></span><span>● 저장 필요</span></span>';
+  } else {
+    el.innerHTML =
+      '<span class="presence-pill" title="PC와 스마트폰이 Supabase 클라우드 DB에 저장·동기화됩니다"><span class="presence-dot" style="background:#059669"></span><span>☁️ Supabase 저장됨</span></span>';
+  }
+}
+
+function setDirty(flag) {
+  state.isDirty = Boolean(flag);
+  if (btnSaveCloud) {
+    btnSaveCloud.classList.toggle("has-changes", state.isDirty);
+    btnSaveCloud.textContent = state.isDirty ? "💾 저장 ●" : "💾 저장";
+  }
+  renderCloudBadge();
+}
+
+async function saveCurrentMapToCloud({ silent = false } = {}) {
+  if (!currentMapId || isReadOnly()) return false;
+  if (state.editingNodeId) {
+    document.querySelector(".node-editor")?.blur();
+  }
+  if (state.isSaving) return false;
+  state.isSaving = true;
+  if (btnSaveCloud) {
+    btnSaveCloud.disabled = true;
+    btnSaveCloud.textContent = "⏳ 저장 중...";
+  }
+  try {
+    const root = state.nodes.find((n) => n.parent_id === null);
+    const rootTitle = (root?.text || "").trim().split("\n")[0].slice(0, 80);
+    const payload = {
+      title: rootTitle || state.mapData?.title || "텃밭농사",
+      nodes: state.nodes.map((n) => ({
+        id: n.id,
+        parent_id: n.parent_id ?? null,
+        order_index: Number(n.order_index || 0),
+        text: String(n.text || ""),
+        collapsed: Boolean(n.collapsed),
+        style: n.style || {},
+        inline_images: n.inline_images || [],
+      })),
+    };
+    const res = await api.saveMapSnapshot(currentMapId, payload);
+    const saved = res.map;
+    state.mapData = saved;
+    state.nodes = saved.nodes || [];
+    const opt = [...mapSelector.options].find((o) => o.value === currentMapId);
+    if (opt && saved.title) opt.textContent = saved.title;
+    setDirty(false);
+    render();
+    if (!silent) showToast("변경 내용을 저장했습니다.");
+    return true;
+  } catch (err) {
+    showToast(`저장 실패: ${err.message}`);
+    return false;
+  } finally {
+    state.isSaving = false;
+    if (btnSaveCloud) {
+      btnSaveCloud.disabled = false;
+      btnSaveCloud.textContent = state.isDirty ? "💾 저장 ●" : "💾 저장";
+    }
+  }
 }
 
 const styleBar = initStyleBar({
   getSelectedNodes: () => state.nodes.filter((n) => state.selectedIds.has(n.id)),
-  onApplyStyle: async (patch) => {
+  onApplyStyle: (patch) => {
     const ids = [...state.selectedIds];
     if (!ids.length || isReadOnly()) return;
-    try {
-      await api.batchStyle(ids, patch);
-      await reloadMap(false);
-    } catch (err) {
-      showToast(err.message);
-    }
+    batchStyleDraft(state.nodes, ids, patch);
+    setDirty(true);
+    render();
   },
   onRequestEdit: (nodeId) => {
     if (isReadOnly()) {
@@ -278,6 +365,24 @@ const attMgr = initAttachmentManager({
   showToast,
   isReadOnly,
   onRefresh: () => reloadMap(false),
+  onEnsureSaved: async () => {
+    if (state.isDirty) {
+      const ok = await saveCurrentMapToCloud({ silent: true });
+      if (!ok) throw new Error("먼저 변경 내용을 저장하지 못했습니다.");
+    }
+  },
+  onAttachmentDeleted: (nodeId, attId) => {
+    const node = state.nodes.find((n) => n.id === nodeId);
+    if (node && Array.isArray(node.attachments)) {
+      node.attachments = node.attachments.filter((a) => a.id !== attId);
+    }
+    render();
+  },
+  onResizeInlineImage: (nodeId, imgId, width) => {
+    resizeDraftInlineImage(state.nodes, nodeId, imgId, width);
+    setDirty(true);
+    render();
+  },
 });
 
 const interactions = initInteractions({
@@ -316,15 +421,16 @@ const interactions = initInteractions({
     stepCollapse,
     commitNodeEdit,
     pasteImagesToNode,
-    moveNode: async (nodeId, targetId, direction) => {
+    moveNode: (nodeId, targetId, direction) => {
       if (isReadOnly()) {
         showToast("읽기 전용(뷰어) 권한입니다.");
         return;
       }
       try {
-        await api.moveNode(nodeId, targetId, direction);
+        moveDraftNode(state.nodes, nodeId, targetId, direction);
         state.selectedIds = new Set([nodeId]);
-        await reloadMap(false);
+        setDirty(true);
+        render();
       } catch (err) {
         showToast(err.message);
       }
@@ -379,22 +485,12 @@ function render() {
         state.editingNodeId = nodeId;
         render();
       },
-      onToggleCollapse: async (nodeId) => {
-        if (isReadOnly()) {
-          // 뷰어도 화면 탐색용으로 로컬 토글 허용
-          const n = state.nodes.find((x) => x.id === nodeId);
-          if (n) n.collapsed = !n.collapsed;
-          render();
-          return;
-        }
+      onToggleCollapse: (nodeId) => {
         const node = state.nodes.find((x) => x.id === nodeId);
         if (!node) return;
-        try {
-          await api.updateNode(nodeId, { collapsed: !node.collapsed });
-          await reloadMap(false);
-        } catch (err) {
-          showToast(err.message);
-        }
+        updateDraftNode(state.nodes, nodeId, { collapsed: !node.collapsed });
+        if (!isReadOnly()) setDirty(true);
+        render();
       },
       onMountEditor: (editor, node, box) => interactions.mountEditor(editor, node, box),
       onRequestEdit: (nodeId) => {
@@ -421,14 +517,11 @@ function render() {
           render();
         }
       },
-      onDeleteInlineImage: async (nodeId, imgId) => {
+      onDeleteInlineImage: (nodeId, imgId) => {
         if (isReadOnly()) return;
-        try {
-          await api.deleteInlineImage(nodeId, imgId);
-          await reloadMap(false);
-        } catch (err) {
-          showToast(err.message);
-        }
+        deleteDraftInlineImage(state.nodes, nodeId, imgId);
+        setDirty(true);
+        render();
       },
       onResizeInlineImageStart: (nodeId, imgItem, imgEl, downEvent) =>
         attMgr.startInlineImageResize(nodeId, imgItem, imgEl, downEvent),
@@ -438,7 +531,7 @@ function render() {
   styleBar.syncToolbar();
 }
 
-async function addChildToSelected() {
+function addChildToSelected() {
   if (isReadOnly()) {
     showToast("읽기 전용(뷰어) 권한입니다.");
     return;
@@ -453,15 +546,14 @@ async function addChildToSelected() {
   const parent = state.nodes.find((n) => n.id === parentId);
   try {
     if (parent && parent.collapsed) {
-      await api.updateNode(parentId, { collapsed: false });
+      updateDraftNode(state.nodes, parentId, { collapsed: false });
+      setDirty(true);
     }
-    const res = await api.createNode(currentMapId, {
+    const newNode = createDraftNode(state.nodes, currentMapId, {
       parent_id: parentId,
       text: "",
     });
-    const newNode = res.node;
     state.tempNewNodeIds.add(newNode.id);
-    await reloadMap(false);
     state.selectedIds = new Set([newNode.id]);
     state.editingNodeId = newNode.id;
     render();
@@ -470,7 +562,7 @@ async function addChildToSelected() {
   }
 }
 
-async function commitNodeEdit(nodeId, finalText, cancel) {
+function commitNodeEdit(nodeId, finalText, cancel) {
   const isTemp = state.tempNewNodeIds.has(nodeId);
   state.editingNodeId = null;
 
@@ -484,31 +576,22 @@ async function commitNodeEdit(nodeId, finalText, cancel) {
   if (isTemp && (cancel || finalText.trim() === "")) {
     state.tempNewNodeIds.delete(nodeId);
     const parentId = node.parent_id;
-    try {
-      await api.deleteNode(nodeId);
-      await reloadMap(false);
-      if (parentId) state.selectedIds = new Set([parentId]);
-      render();
-    } catch (err) {
-      showToast(err.message);
-    }
+    const res = deleteDraftSubtree(state.nodes, [nodeId]);
+    state.nodes = res.nodes;
+    if (parentId) state.selectedIds = new Set([parentId]);
+    render();
     return;
   }
 
   state.tempNewNodeIds.delete(nodeId);
-  if (!cancel && finalText !== node.text) {
-    try {
-      await api.updateNode(nodeId, { text: finalText });
-      await reloadMap(false);
-    } catch (err) {
-      showToast(err.message);
-    }
-  } else {
-    render();
+  if (isTemp || (!cancel && finalText !== node.text)) {
+    updateDraftNode(state.nodes, nodeId, { text: finalText });
+    setDirty(true);
   }
+  render();
 }
 
-async function deleteSelectedNodes() {
+function deleteSelectedNodes() {
   if (isReadOnly()) {
     showToast("읽기 전용(뷰어) 권한입니다.");
     return;
@@ -521,17 +604,15 @@ async function deleteSelectedNodes() {
     if (state.selectedIds.size) showToast("최상위 제목 노드는 삭제할 수 없습니다.");
     return;
   }
-  try {
-    await api.batchDelete(deletable);
-    state.selectedIds.clear();
-    await reloadMap(false);
-  } catch (err) {
-    showToast(err.message);
-  }
+  const res = deleteDraftSubtree(state.nodes, deletable);
+  state.nodes = res.nodes;
+  state.selectedIds.clear();
+  setDirty(true);
+  render();
 }
 
 // 요구사항 #13: Alt + ↓ / Alt + ↑ 한 단계씩 펼치기/접기
-async function stepCollapse(direction) {
+function stepCollapse(direction) {
   if (!state.layout) return;
   let targetId = [...state.selectedIds][0];
   if (!targetId) {
@@ -596,21 +677,9 @@ async function stepCollapse(direction) {
 
   if (!updates.length) return;
 
-  if (isReadOnly()) {
-    for (const u of updates) {
-      const n = state.nodes.find((x) => x.id === u.id);
-      if (n) n.collapsed = u.collapsed;
-    }
-    render();
-    return;
-  }
-
-  try {
-    await api.batchCollapse(updates);
-    await reloadMap(false);
-  } catch (err) {
-    showToast(err.message);
-  }
+  batchCollapseDraft(state.nodes, updates);
+  if (!isReadOnly()) setDirty(true);
+  render();
 }
 
 async function pasteImagesToNode(nodeId, files) {
@@ -623,10 +692,15 @@ async function pasteImagesToNode(nodeId, files) {
       const editorEl = document.querySelector(".node-editor");
       const node = state.nodes.find((n) => n.id === nodeId);
       if (editorEl && node && editorEl.value !== node.text) {
-        await api.updateNode(nodeId, { text: editorEl.value });
+        updateDraftNode(state.nodes, nodeId, { text: editorEl.value });
         state.tempNewNodeIds.delete(nodeId);
+        setDirty(true);
       }
       state.editingNodeId = null;
+    }
+    if (state.isDirty) {
+      const ok = await saveCurrentMapToCloud({ silent: true });
+      if (!ok) return;
     }
     for (const file of files) {
       const compressed = await attMgr.compressImageIfNeeded(file);
@@ -648,6 +722,7 @@ async function reloadMap(shouldFit = false) {
   state.role = data.role || "owner";
   state.supportsWebsocket = data.supports_websocket !== false;
   window.__LAN_BASE_URL__ = data.lan_base_url;
+  setDirty(false);
 
   if (state.role === "viewer") {
     roleBadge.textContent = "뷰어(읽기 전용)";
@@ -685,6 +760,9 @@ async function refreshMapSelector() {
 }
 
 mapSelector.addEventListener("change", async () => {
+  if (state.isDirty) {
+    await saveCurrentMapToCloud({ silent: true });
+  }
   currentMapId = mapSelector.value;
   if (currentMapId) localStorage.setItem(LAST_MAP_KEY, currentMapId);
   state.selectedIds.clear();
@@ -697,6 +775,9 @@ document.getElementById("btn-new-map").addEventListener("click", async () => {
   const title = prompt("새 마인드맵 제목을 입력하세요:", "2026년 텃밭 계획");
   if (!title) return;
   try {
+    if (state.isDirty) {
+      await saveCurrentMapToCloud({ silent: true });
+    }
     const res = await api.createMap(title);
     currentMapId = res.map.id;
     localStorage.setItem(LAST_MAP_KEY, currentMapId);
@@ -708,10 +789,19 @@ document.getElementById("btn-new-map").addEventListener("click", async () => {
   }
 });
 
+btnSaveCloud?.addEventListener("click", () => {
+  saveCurrentMapToCloud();
+});
+
 document.getElementById("btn-export-json").addEventListener("click", async () => {
   if (!currentMapId) return;
   try {
-    const bundle = await api.exportMap(currentMapId);
+    const hadUnsavedChanges = state.isDirty;
+    if (hadUnsavedChanges) {
+      const ok = await saveCurrentMapToCloud({ silent: true });
+      if (!ok) return;
+    }
+    const bundle = buildLocalExportBundle(state.mapData?.title, state.nodes);
     const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
@@ -722,7 +812,11 @@ document.getElementById("btn-export-json").addEventListener("click", async () =>
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    showToast("마인드맵을 JSON 파일로 내보냈습니다.");
+    showToast(
+      hadUnsavedChanges
+        ? "변경 내용을 저장하고 JSON 파일로 내보냈습니다."
+        : "마인드맵을 JSON 파일로 내보냈습니다."
+    );
   } catch (err) {
     showToast(err.message);
   }
@@ -737,6 +831,9 @@ importJsonInput.addEventListener("change", async () => {
   const file = importJsonInput.files?.[0];
   if (!file) return;
   try {
+    if (state.isDirty) {
+      await saveCurrentMapToCloud({ silent: true });
+    }
     const text = await file.text();
     const bundle = JSON.parse(text);
     const res = await api.importMap(bundle);
@@ -843,8 +940,30 @@ btnLockApp.addEventListener("click", async () => {
 });
 
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden && currentMapId && !state.editingNodeId && lockOverlayEl.classList.contains("hidden")) {
+  if (
+    !document.hidden &&
+    currentMapId &&
+    !state.editingNodeId &&
+    !state.isDirty &&
+    !state.isSaving &&
+    lockOverlayEl.classList.contains("hidden")
+  ) {
     reloadMap(false).catch(() => {});
+  }
+});
+
+window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === "s") {
+    e.preventDefault();
+    if (!lockOverlayEl.classList.contains("hidden")) return;
+    saveCurrentMapToCloud();
+  }
+});
+
+window.addEventListener("beforeunload", (e) => {
+  if (state.isDirty) {
+    e.preventDefault();
+    e.returnValue = "";
   }
 });
 

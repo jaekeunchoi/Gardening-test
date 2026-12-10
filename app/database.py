@@ -4,6 +4,8 @@ import json
 import os
 import sqlite3
 import tempfile
+import threading
+import time
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
@@ -119,31 +121,68 @@ class _DBConn:
         return self._conn.execute(sql, params)
 
 
+_pg_lock = threading.Lock()
+_pg_conn: Any = None
+_pg_dsn: Optional[str] = None
+_pg_last_used: float = 0.0
+
+
 @contextmanager
 def get_conn() -> Iterator[_DBConn]:
     if is_postgres_enabled():
+        global _pg_conn, _pg_dsn, _pg_last_used
         import psycopg
         from psycopg.rows import dict_row
 
-        dsn = _normalize_pg_url(get_database_url())
-        kwargs: dict[str, Any] = {
-            "row_factory": dict_row,
-            "prepare_threshold": None,
-            "connect_timeout": 10,
-        }
-        if "sslmode=" not in dsn.lower():
-            kwargs["sslmode"] = "require"
+        with _pg_lock:
+            dsn = _normalize_pg_url(get_database_url())
+            need_connect = (
+                _pg_conn is None
+                or _pg_conn.closed
+                or _pg_conn.broken
+                or _pg_dsn != dsn
+            )
+            if not need_connect and (time.monotonic() - _pg_last_used) > 30.0:
+                try:
+                    _pg_conn.execute("SELECT 1")
+                except Exception:
+                    try:
+                        _pg_conn.close()
+                    except Exception:
+                        pass
+                    _pg_conn = None
+                    need_connect = True
 
-        raw_conn = psycopg.connect(dsn, **kwargs)
-        wrapped = _DBConn(raw_conn, is_postgres=True)
-        try:
-            yield wrapped
-            raw_conn.commit()
-        except Exception:
-            raw_conn.rollback()
-            raise
-        finally:
-            raw_conn.close()
+            if need_connect:
+                if _pg_conn is not None and not _pg_conn.closed:
+                    try:
+                        _pg_conn.close()
+                    except Exception:
+                        pass
+                kwargs: dict[str, Any] = {
+                    "row_factory": dict_row,
+                    "prepare_threshold": None,
+                    "connect_timeout": 10,
+                }
+                if "sslmode=" not in dsn.lower():
+                    kwargs["sslmode"] = "require"
+                _pg_conn = psycopg.connect(dsn, **kwargs)
+                _pg_dsn = dsn
+
+            wrapped = _DBConn(_pg_conn, is_postgres=True)
+            try:
+                yield wrapped
+                _pg_conn.commit()
+                _pg_last_used = time.monotonic()
+            except Exception:
+                if _pg_conn is not None and not _pg_conn.closed:
+                    try:
+                        _pg_conn.rollback()
+                    except Exception:
+                        pass
+                if _pg_conn is not None and (_pg_conn.closed or _pg_conn.broken):
+                    _pg_conn = None
+                raise
         return
 
     ensure_dirs()
@@ -1051,3 +1090,128 @@ def import_map_bundle(bundle: dict) -> dict:
                 ),
             )
     return get_map_detail(map_id)  # type: ignore[return-value]
+
+
+def sync_map_snapshot(
+    map_id: str,
+    title: Optional[str],
+    nodes: list[dict],
+) -> Optional[dict]:
+    """클라이언트에서 편집한 맵 전체 노드 스냅샷을 단일 트랜잭션으로 반영한다."""
+    if not nodes:
+        raise ValueError("마인드맵 노드가 비어 있습니다.")
+    root_node = next((n for n in nodes if n.get("parent_id") is None), None)
+    if root_node is None:
+        raise ValueError("최상위 루트 노드가 필요합니다.")
+
+    now = utc_now()
+    att_files: list[str] = []
+    img_files: list[str] = []
+    incoming_ids: list[str] = []
+    referenced_image_files: set[str] = set()
+
+    with get_conn() as conn:
+        m = conn.execute("SELECT id, title FROM maps WHERE id = ?", (map_id,)).fetchone()
+        if m is None:
+            return None
+
+        for idx, n in enumerate(nodes):
+            nid = str(n["id"])
+            incoming_ids.append(nid)
+            parent_id = n.get("parent_id")
+            order_index = int(n.get("order_index", idx))
+            text = str(n.get("text") or "")
+            collapsed = 1 if n.get("collapsed") else 0
+            style = n.get("style") if isinstance(n.get("style"), dict) else default_style_for_depth(1 if parent_id is None else 4)
+            inline_images = n.get("inline_images") if isinstance(n.get("inline_images"), list) else []
+            for img in inline_images:
+                if isinstance(img, dict) and img.get("filename"):
+                    referenced_image_files.add(Path(str(img["filename"])).name)
+
+            conn.execute(
+                """
+                INSERT INTO nodes (
+                    id, map_id, parent_id, order_index, text, collapsed,
+                    style_json, inline_images_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET
+                    parent_id = EXCLUDED.parent_id,
+                    order_index = EXCLUDED.order_index,
+                    text = EXCLUDED.text,
+                    collapsed = EXCLUDED.collapsed,
+                    style_json = EXCLUDED.style_json,
+                    inline_images_json = EXCLUDED.inline_images_json,
+                    updated_at = EXCLUDED.updated_at
+                """,
+                (
+                    nid,
+                    map_id,
+                    parent_id,
+                    order_index,
+                    text,
+                    collapsed,
+                    json.dumps(style, ensure_ascii=False),
+                    json.dumps(inline_images, ensure_ascii=False),
+                    now,
+                    now,
+                ),
+            )
+
+        incoming_set = set(incoming_ids)
+        existing_rows = conn.execute(
+            "SELECT id FROM nodes WHERE map_id = ?", (map_id,)
+        ).fetchall()
+        removed_ids = [r["id"] for r in existing_rows if r["id"] not in incoming_set]
+
+        if removed_ids:
+            placeholders = ",".join("?" for _ in removed_ids)
+            att_rows = conn.execute(
+                f"SELECT stored_filename FROM attachments WHERE node_id IN ({placeholders})",
+                removed_ids,
+            ).fetchall()
+            att_files.extend(r["stored_filename"] for r in att_rows)
+
+            node_rows = conn.execute(
+                f"SELECT inline_images_json FROM nodes WHERE id IN ({placeholders})",
+                removed_ids,
+            ).fetchall()
+            for nr in node_rows:
+                for img in json.loads(nr["inline_images_json"] or "[]"):
+                    if img.get("filename"):
+                        img_files.append(img["filename"])
+
+            conn.execute(
+                f"DELETE FROM nodes WHERE map_id = ? AND id IN ({placeholders})",
+                [map_id, *removed_ids],
+            )
+
+        sf_rows = conn.execute(
+            "SELECT id FROM stored_files WHERE map_id = ? AND kind = 'inline_image'",
+            (map_id,),
+        ).fetchall()
+        orphan_img_ids = [r["id"] for r in sf_rows if r["id"] not in referenced_image_files]
+        if orphan_img_ids:
+            sf_ph = ",".join("?" for _ in orphan_img_ids)
+            conn.execute(
+                f"DELETE FROM stored_files WHERE map_id = ? AND id IN ({sf_ph})",
+                [map_id, *orphan_img_ids],
+            )
+            img_files.extend(orphan_img_ids)
+
+        root_text = str(root_node.get("text") or "").strip()
+        new_title = (
+            root_text.splitlines()[0][:80]
+            if root_text
+            else ((title or "").strip()[:80] or m["title"])
+        )
+        conn.execute(
+            "UPDATE maps SET title = ?, updated_at = ? WHERE id = ?",
+            (new_title, now, map_id),
+        )
+
+    for fn in att_files:
+        _safe_unlink(get_attachments_dir() / fn)
+    for fn in img_files:
+        _safe_unlink(get_images_dir() / Path(fn).name)
+
+    return get_map_detail(map_id)

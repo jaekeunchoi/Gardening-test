@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>텃밭관리 마인드맵 (ThinkWise 스타일)</title>
-  <link rel="stylesheet" href="/static/styles.css?v=12" />
+  <link rel="stylesheet" href="/static/styles.css?v=13" />
 </head>
 <body>
   <!-- 상단 메인 툴바 -->
@@ -13,7 +13,8 @@
       <div class="brand-badge">🌱 텃밭 마인드맵</div>
       <select id="map-selector" title="마인드맵 선택"></select>
       <button id="btn-new-map" class="btn btn-sm" title="새 마인드맵 만들기">+ 새 맵</button>
-      <button id="btn-export-json" class="btn btn-sm" title="현재 마인드맵을 JSON 파일로 다운로드">💾 내보내기</button>
+      <button id="btn-save-cloud" class="btn btn-sm btn-save" title="변경 내용을 클라우드에 저장 (Ctrl+S)">💾 저장</button>
+      <button id="btn-export-json" class="btn btn-sm" title="변경 내용을 저장하고 JSON 파일로 내보내기">📤 내보내기</button>
       <button id="btn-import-json" class="btn btn-sm" title="백업된 JSON 파일을 선택해 불러오기">📂 불러오기</button>
       <button id="btn-add-child" class="btn btn-sm btn-primary" title="선택 노드에 하위 글상자 추가 (Space)">+ 하위 추가 (Space)</button>
       <button id="btn-add-inline-img" class="btn btn-sm" title="선택한 글상자 하단에 사진 바로 추가 (또는 Ctrl+V)">🖼️ 하단 사진</button>
@@ -234,6 +235,7 @@
       </div>
       <div class="modal-body help-body">
         <ul>
+          <li><strong>Ctrl + S / 💾 저장 / 📤 내보내기</strong>: 편집한 변경 내용을 Supabase 클라우드에 일괄 저장</li>
           <li><strong>Space</strong>: 선택한 글상자 아래에 하위 글상자 추가</li>
           <li><strong>노드 좌클릭 드래그 / 모바일 길게 눌러 드래그</strong>: 다른 노드 위로 가져가면 나타나는 상·하·좌·우 표시 위에 놓아 위치 이동</li>
           <li><strong>더블클릭 (글상자)</strong>: 텍스트 수정 (40자 초과 시 자동 줄바꿈)</li>
@@ -274,6 +276,6 @@
   <!-- 알림 토스트 -->
   <div id="toast" class="toast hidden"></div>
 
-  <script type="module" src="/static/js/app.js?v=12"></script>
+  <script type="module" src="/static/js/app.js?v=13"></script>
 </body>
 </html>

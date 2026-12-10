@@ -146,6 +146,30 @@ html, body {
   background: #fef2f2;
 }
 
+.btn-save {
+  background: #f8fafc;
+  border-color: #cbd5e1;
+  color: #334155;
+  font-weight: 600;
+}
+
+.btn-save.has-changes {
+  background: #2563eb;
+  border-color: #1d4ed8;
+  color: #ffffff;
+  font-weight: 700;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2);
+}
+
+.btn-save.has-changes:hover {
+  background: #1d4ed8;
+}
+
+.btn-save:disabled {
+  opacity: 0.65;
+  cursor: wait;
+}
+
 .zoom-label {
   font-size: 12px;
   color: var(--muted);

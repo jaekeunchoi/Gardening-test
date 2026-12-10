@@ -436,5 +436,59 @@ def test_app_password_lock_and_cookie_auth(tmp_path: Path, monkeypatch: pytest.M
         assert tc.get("/api/maps").status_code == 401
 
 
+def test_map_snapshot_bulk_save(client: TestClient):
+    import uuid
+
+    map_id = client.get("/api/maps").json()["maps"][0]["id"]
+    detail = client.get(f"/api/maps/{map_id}").json()
+    nodes = detail["nodes"]
+
+    april = next(n for n in nodes if n["text"] == "4월")
+    n412 = next(n for n in nodes if n["text"] == "4/12")
+    n420 = next(n for n in nodes if n["text"] == "4/20")
+
+    # 4/12에 첨부파일 추가해 스냅샷 저장 후에도 유지되는지 확인
+    up_att = client.post(
+        f"/api/nodes/{n412['id']}/attachments",
+        files={"file": ("keep.txt", b"keep-me", "text/plain")},
+    )
+    assert up_att.status_code == 200
+
+    # 편집: 새 노드 추가, 텍스트/스타일 수정, 4/20 삭제
+    new_id = str(uuid.uuid4())
+    kept_nodes = [n for n in nodes if n["id"] != n420["id"] and n["parent_id"] != n420["id"]]
+    for n in kept_nodes:
+        if n["id"] == n412["id"]:
+            n["text"] = "4/12 수정됨"
+            n["collapsed"] = False
+            n["style"]["bgColor"] = "#FFE4E6"
+    kept_nodes.append(
+        {
+            "id": new_id,
+            "parent_id": april["id"],
+            "order_index": 99,
+            "text": "스냅샷 새 노드",
+            "collapsed": False,
+            "style": {"fontSize": 12, "shape": "pill"},
+            "inline_images": [],
+        }
+    )
+
+    res = client.put(
+        f"/api/maps/{map_id}/snapshot",
+        json={"title": detail["title"], "nodes": kept_nodes},
+    )
+    assert res.status_code == 200
+    saved_nodes = res.json()["map"]["nodes"]
+    by_text = {n["text"]: n for n in saved_nodes}
+    assert "4/12 수정됨" in by_text
+    assert by_text["4/12 수정됨"]["collapsed"] is False
+    assert by_text["4/12 수정됨"]["style"]["bgColor"] == "#FFE4E6"
+    assert len(by_text["4/12 수정됨"]["attachments"]) == 1
+    assert "스냅샷 새 노드" in by_text
+    assert "4/20" not in by_text
+
+
+
 
 
