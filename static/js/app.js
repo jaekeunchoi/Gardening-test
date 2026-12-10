@@ -3,10 +3,10 @@
  */
 
 import { computeLayout } from "./layout.js";
-import { renderMindmap } from "./renderer.js?v=11";
+import { renderMindmap } from "./renderer.js?v=12";
 import { initStyleBar } from "./stylebar.js";
-import { initAttachmentManager } from "./attachments.js?v=11";
-import { initInteractions } from "./interactions.js?v=11";
+import { initAttachmentManager } from "./attachments.js?v=12";
+import { initInteractions } from "./interactions.js?v=12";
 
 const clientId = Math.random().toString(36).slice(2, 10);
 const LAST_MAP_KEY = "mindmap_last_map_id";
@@ -790,21 +790,39 @@ async function loadAppData() {
   }
 }
 
+async function loadAppDataWithRetry() {
+  try {
+    await loadAppData();
+  } catch (firstErr) {
+    if (!lockOverlayEl.classList.contains("hidden")) {
+      throw firstErr;
+    }
+    await new Promise((r) => setTimeout(r, 1200));
+    await loadAppData();
+  }
+}
+
 lockFormEl.addEventListener("submit", async (e) => {
   e.preventDefault();
   lockErrorEl.classList.add("hidden");
   const pw = lockPasswordInput.value;
   try {
     await api.authLogin(pw);
-    hideLockScreen();
-    lockPasswordInput.value = "";
-    btnLockApp.classList.remove("hidden");
-    await loadAppData();
   } catch (err) {
     lockErrorEl.textContent = err.message || "비밀번호가 올바르지 않습니다.";
     lockErrorEl.classList.remove("hidden");
     lockPasswordInput.focus();
     lockPasswordInput.select();
+    return;
+  }
+
+  hideLockScreen();
+  lockPasswordInput.value = "";
+  btnLockApp.classList.remove("hidden");
+  try {
+    await loadAppDataWithRetry();
+  } catch (err) {
+    showToast(`데이터 불러오기 실패: ${err.message}`);
   }
 });
 
@@ -840,7 +858,7 @@ async function bootstrap() {
       return;
     }
     hideLockScreen();
-    await loadAppData();
+    await loadAppDataWithRetry();
   } catch (err) {
     showToast(`초기화 오류: ${err.message}`);
   }

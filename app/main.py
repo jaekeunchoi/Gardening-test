@@ -198,7 +198,10 @@ PUBLIC_API_PATHS = {"/api/health", "/api/auth/status", "/api/auth/login", "/api/
 
 
 def get_app_password() -> str:
-    return os.environ.get("APP_PASSWORD", "").strip()
+    val = os.environ.get("APP_PASSWORD", "").strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+        val = val[1:-1].strip()
+    return val
 
 
 def _expected_auth_token(password: str) -> str:
@@ -278,7 +281,7 @@ async def api_auth_login(
             raise HTTPException(status_code=401, detail="비밀번호가 올바르지 않습니다.")
         is_https = (
             request.url.scheme == "https"
-            or request.headers.get("x-forwarded-proto") == "https"
+            or "https" in request.headers.get("x-forwarded-proto", "").lower()
         )
         response.set_cookie(
             key=AUTH_COOKIE_NAME,

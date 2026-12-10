@@ -3,7 +3,7 @@
  * (요구사항 #5, #8, #9, #10, #13, #14, #15, #19, #20)
  */
 
-import { applyBoxStyle } from "./renderer.js?v=11";
+import { applyBoxStyle } from "./renderer.js?v=12";
 import { getPaddingForNode, measureTextMetrics, wrapTextByChars } from "./layout.js";
 
 export function initInteractions({

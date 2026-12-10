@@ -20,7 +20,10 @@ load_dotenv(BASE_DIR / ".env", override=False, interpolate=False)
 
 
 def get_database_url() -> str:
-    return os.environ.get("DATABASE_URL", "").strip()
+    val = os.environ.get("DATABASE_URL", "").strip()
+    if len(val) >= 2 and val[0] == val[-1] and val[0] in {"'", '"'}:
+        val = val[1:-1].strip()
+    return val
 
 
 def is_postgres_enabled() -> bool:
